@@ -1,0 +1,470 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public user profile stored at users/{USER_UID} with non-PII social fields.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^@[a-zA-Z0-9_\\.]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "profileImage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "followersCount": {
+          "type": "integer"
+        },
+        "followingCount": {
+          "type": "integer"
+        },
+        "likesCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "profileImage",
+        "bio",
+        "category",
+        "isPublic",
+        "followersCount",
+        "followingCount",
+        "likesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivateUserSettings": {
+      "title": "PrivateUserSettings",
+      "description": "Owner-only private user account settings and imchat.im bridge configuration.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "weedchatAppUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "weedchatChannel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "weedchatHandle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "autoShareToWeedchat": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "weedchatAppUrl",
+        "weedchatChannel",
+        "weedchatHandle",
+        "autoShareToWeedchat",
+        "updatedAt"
+      ]
+    },
+    "Reel": {
+      "title": "Reel",
+      "description": "Short video or story reel stored at reels/{REEL_ID} referencing Firebase Storage media.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "authorAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "followers", "private"]
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["video", "photo", "text"]
+        },
+        "postMode": {
+          "type": "string",
+          "enum": ["post", "story", "template"]
+        },
+        "soundTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "durationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "effectName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "likesCount": {
+          "type": "integer"
+        },
+        "commentsCount": {
+          "type": "integer"
+        },
+        "sharesCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "username",
+        "authorName",
+        "authorAvatar",
+        "title",
+        "videoUrl",
+        "thumbnailUrl",
+        "caption",
+        "visibility",
+        "mediaType",
+        "postMode",
+        "soundTitle",
+        "durationLabel",
+        "effectName",
+        "likesCount",
+        "commentsCount",
+        "sharesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReelComment": {
+      "title": "ReelComment",
+      "description": "Comment attached to reels/{REEL_ID}/comments/{commentId}.",
+      "type": "object",
+      "properties": {
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "sharedToWeedchat": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reelId",
+        "userId",
+        "authorName",
+        "username",
+        "text",
+        "sharedToWeedchat",
+        "createdAt"
+      ]
+    },
+    "FollowRelation": {
+      "title": "FollowRelation",
+      "description": "Follow link between followerId and targetId.",
+      "type": "object",
+      "properties": {
+        "followerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetHandle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "followerId",
+        "targetId",
+        "targetHandle",
+        "createdAt"
+      ]
+    },
+    "ReelLike": {
+      "title": "ReelLike",
+      "description": "User like record for a reel.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "reelId",
+        "createdAt"
+      ]
+    },
+    "SavedReel": {
+      "title": "SavedReel",
+      "description": "User bookmark record for a reel.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "reelId",
+        "createdAt"
+      ]
+    },
+    "WeedchatShare": {
+      "title": "WeedchatShare",
+      "description": "Record of a reel shared to imchat.im.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderHandle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reelTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "weedchatChannel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["relayed", "queued", "deep_link"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "senderId",
+        "senderHandle",
+        "reelId",
+        "reelTitle",
+        "weedchatChannel",
+        "message",
+        "deliveryStatus",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public non-PII user profiles keyed by USER_UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserSettings" },
+      "description": "Private user settings, email, and imchat.im bridge preferences."
+    },
+    "/reels/{reelId}": {
+      "schema": { "$ref": "#/entities/Reel" },
+      "description": "Published reels referencing Firebase Storage reels/{USER_UID}/{REEL_ID}/video.mp4 and thumbnail.jpg."
+    },
+    "/reels/{reelId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ReelComment" },
+      "description": "Comments attached to a reel."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/FollowRelation" },
+      "description": "Follow relationships owned by followerId."
+    },
+    "/reel_likes/{likeId}": {
+      "schema": { "$ref": "#/entities/ReelLike" },
+      "description": "Likes owned by userId."
+    },
+    "/saved_reels/{saveId}": {
+      "schema": { "$ref": "#/entities/SavedReel" },
+      "description": "Saved bookmarks owned by userId."
+    },
+    "/weedchat_shares/{shareId}": {
+      "schema": { "$ref": "#/entities/WeedchatShare" },
+      "description": "Log of reels shared to imchat.im."
+    }
+  }
+}

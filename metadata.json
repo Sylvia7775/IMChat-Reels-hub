@@ -1,0 +1,6 @@
+{
+  "name": "VelvetReel",
+  "description": "Short-form video, live creator streams, and WeedChat (imchat) social sharing platform.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

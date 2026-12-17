@@ -1,0 +1,390 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Validation blueprint: UserProfile at users/{USER_UID} (public non-PII profile)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'username', 'displayName', 'profileImage', 'bio', 'category',
+        'isPublic', 'followersCount', 'followingCount', 'likesCount',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'username', 'displayName', 'profileImage', 'bio', 'category',
+        'isPublic', 'followersCount', 'followingCount', 'likesCount',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^@[a-zA-Z0-9_\\.]+$')
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+      && data.profileImage is string && data.profileImage.size() <= 1000
+      && data.bio is string && data.bio.size() <= 240
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+      && data.isPublic is bool && data.isPublic == true
+      && data.followersCount is int && data.followersCount >= 0 && data.followersCount <= 100000000
+      && data.followingCount is int && data.followingCount >= 0 && data.followingCount <= 1000000
+      && data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: PrivateUserSettings (owner-only PII + imchat config)
+    function isValidPrivateSettings(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'weedchatAppUrl', 'weedchatChannel',
+        'weedchatHandle', 'autoShareToWeedchat', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'weedchatAppUrl', 'weedchatChannel',
+        'weedchatHandle', 'autoShareToWeedchat', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && data.email is string && data.email.size() <= 200
+      && data.weedchatAppUrl is string && data.weedchatAppUrl.size() <= 500
+      && data.weedchatChannel is string && data.weedchatChannel.size() <= 80
+      && data.weedchatHandle is string && data.weedchatHandle.size() <= 80
+      && data.autoShareToWeedchat is bool
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: Reel at reels/{REEL_ID}
+    function isValidReel(data) {
+      return data.keys().hasAll([
+        'userId', 'username', 'authorName', 'authorAvatar',
+        'title', 'videoUrl', 'thumbnailUrl', 'caption', 'visibility',
+        'mediaType', 'postMode', 'soundTitle', 'durationLabel', 'effectName',
+        'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'username', 'authorName', 'authorAvatar',
+        'title', 'videoUrl', 'thumbnailUrl', 'caption', 'visibility',
+        'mediaType', 'postMode', 'soundTitle', 'durationLabel', 'effectName',
+        'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+      && data.authorAvatar is string && data.authorAvatar.size() <= 1000
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 1000
+      && data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000
+      && data.caption is string && data.caption.size() <= 300
+      && data.visibility in ['public', 'followers', 'private']
+      && data.mediaType in ['video', 'photo', 'text']
+      && data.postMode in ['post', 'story', 'template']
+      && data.soundTitle is string && data.soundTitle.size() >= 1 && data.soundTitle.size() <= 100
+      && data.durationLabel is string && data.durationLabel.size() >= 1 && data.durationLabel.size() <= 16
+      && data.effectName is string && data.effectName.size() <= 40
+      && data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000000
+      && data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 100000000
+      && data.sharesCount is int && data.sharesCount >= 0 && data.sharesCount <= 100000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: ReelComment
+    function isValidReelComment(data, reelId) {
+      return data.keys().hasAll([
+        'reelId', 'userId', 'authorName', 'username',
+        'text', 'sharedToWeedchat', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'reelId', 'userId', 'authorName', 'username',
+        'text', 'sharedToWeedchat', 'createdAt'
+      ])
+      && isValidId(data.reelId)
+      && data.reelId == reelId
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+      && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
+      && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+      && data.sharedToWeedchat is bool
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: FollowRelation
+    function isValidFollowRelation(data) {
+      return data.keys().hasAll(['followerId', 'targetId', 'targetHandle', 'createdAt'])
+      && data.keys().hasOnly(['followerId', 'targetId', 'targetHandle', 'createdAt'])
+      && isValidId(data.followerId)
+      && data.followerId == request.auth.uid
+      && isValidId(data.targetId)
+      && data.targetHandle is string && data.targetHandle.size() >= 2 && data.targetHandle.size() <= 40
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: ReelLike
+    function isValidReelLike(data) {
+      return data.keys().hasAll(['userId', 'reelId', 'createdAt'])
+      && data.keys().hasOnly(['userId', 'reelId', 'createdAt'])
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && isValidId(data.reelId)
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: SavedReel
+    function isValidSavedReel(data) {
+      return data.keys().hasAll(['userId', 'reelId', 'createdAt'])
+      && data.keys().hasOnly(['userId', 'reelId', 'createdAt'])
+      && isValidId(data.userId)
+      && data.userId == request.auth.uid
+      && isValidId(data.reelId)
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: WeedchatShare
+    function isValidWeedchatShare(data) {
+      return data.keys().hasAll([
+        'senderId', 'senderHandle', 'reelId', 'reelTitle',
+        'weedchatChannel', 'message', 'deliveryStatus', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'senderId', 'senderHandle', 'reelId', 'reelTitle',
+        'weedchatChannel', 'message', 'deliveryStatus', 'createdAt'
+      ])
+      && isValidId(data.senderId)
+      && data.senderId == request.auth.uid
+      && data.senderHandle is string && data.senderHandle.size() >= 2 && data.senderHandle.size() <= 40
+      && isValidId(data.reelId)
+      && data.reelTitle is string && data.reelTitle.size() >= 1 && data.reelTitle.size() <= 160
+      && data.weedchatChannel is string && data.weedchatChannel.size() >= 1 && data.weedchatChannel.size() <= 80
+      && data.message is string && data.message.size() <= 300
+      && data.deliveryStatus in ['relayed', 'queued', 'deep_link']
+      && data.createdAt is timestamp;
+    }
+
+    // 1. Public Users Collection (users/{USER_UID}, zero PII)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (existing().isPublic == true || isOwner(userId));
+      allow list: if isSignedIn() && (existing().isPublic == true || existing().uid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'profileImage', 'bio', 'category',
+          'followingCount', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // 1a. Private User Settings (PII + imchat.im connection settings)
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isOwner(userId)
+          && isValidPrivateSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isOwner(userId)
+          && isValidPrivateSettings(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'weedchatAppUrl', 'weedchatChannel',
+            'weedchatHandle', 'autoShareToWeedchat', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+      }
+    }
+
+    // 2. Reels Collection (reels/{REEL_ID})
+    match /reels/{reelId} {
+      allow get: if isSignedIn() && isValidId(reelId) && (existing().visibility == 'public' || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (existing().visibility == 'public' || existing().userId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(reelId)
+        && isValidReel(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().commentsCount == 0
+        && incoming().sharesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(reelId)
+        && isValidReel(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'visibility', 'updatedAt'])
+          ) ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+          ) ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
+            && incoming().commentsCount == existing().commentsCount + 1
+          ) ||
+          (
+            existing().visibility == 'public'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAt'])
+            && incoming().sharesCount == existing().sharesCount + 1
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(reelId) && existing().userId == request.auth.uid;
+
+      // 2a. Reel Comments subcollection (Master Gate checks parent /reels/{reelId})
+      match /comments/{commentId} {
+        allow get: if isSignedIn()
+          && isValidId(reelId)
+          && isValidId(commentId)
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && (
+            get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
+            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid
+          );
+
+        allow list: if isSignedIn()
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && (
+            get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
+            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(reelId)
+          && isValidId(commentId)
+          && isValidReelComment(incoming(), reelId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/reels/$(reelId))
+          && (
+            get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
+            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(reelId)
+          && isValidId(commentId)
+          && existing().userId == request.auth.uid;
+      }
+    }
+
+    // 3. Follows
+    match /follows/{followId} {
+      allow get: if isSignedIn() && isValidId(followId) && existing().followerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().followerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(followId)
+        && isValidFollowRelation(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(followId) && existing().followerId == request.auth.uid;
+    }
+
+    // 4. Reel Likes
+    match /reel_likes/{likeId} {
+      allow get: if isSignedIn() && isValidId(likeId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(likeId)
+        && isValidReelLike(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(likeId) && existing().userId == request.auth.uid;
+    }
+
+    // 5. Saved Reels
+    match /saved_reels/{saveId} {
+      allow get: if isSignedIn() && isValidId(saveId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(saveId)
+        && isValidSavedReel(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(saveId) && existing().userId == request.auth.uid;
+    }
+
+    // 6. WeedChat / imchat Shares
+    match /weedchat_shares/{shareId} {
+      allow get: if isSignedIn() && isValidId(shareId) && existing().senderId == request.auth.uid;
+      allow list: if isSignedIn() && existing().senderId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidWeedchatShare(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(shareId) && existing().senderId == request.auth.uid;
+    }
+  }
+}

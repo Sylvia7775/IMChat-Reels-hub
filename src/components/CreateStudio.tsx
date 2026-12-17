@@ -1,0 +1,660 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  ImagePlus,
+  Music2,
+  Send,
+  Sparkles,
+  Type,
+  Upload,
+  Video,
+  X,
+} from 'lucide-react';
+import { collection, doc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { uploadReelAssets } from '../lib/reelStorage';
+import { MediaThumb } from './MediaThumb';
+
+export interface NewVideoDraft {
+  reelId: string;
+  title: string;
+  caption: string;
+  mediaUrl: string;
+  thumbnailUrl: string;
+  visibility: 'public' | 'followers' | 'private';
+  mediaType: 'video' | 'photo' | 'text';
+  postMode: 'post' | 'story' | 'template';
+  soundTitle: string;
+  durationLabel: string;
+  effectName: string;
+  shareToWeedchat: boolean;
+}
+
+interface CreateStudioProps {
+  userId: string | null;
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
+  onPublish: (draft: NewVideoDraft) => Promise<void>;
+  onCancel: () => void;
+}
+
+const EFFECTS = ['Natural', 'Warm Gold', 'Violet Stage', 'Film Noir'] as const;
+const EFFECT_CSS: Record<string, string> = {
+  Natural: '',
+  'Warm Gold': 'saturate(1.2) contrast(1.06) sepia(0.16)',
+  'Violet Stage': 'saturate(1.28) contrast(1.1) hue-rotate(-10deg)',
+  'Film Noir': 'grayscale(0.85) contrast(1.22)',
+};
+
+const TEMPLATE_BACKDROPS = [
+  {
+    label: 'Festival Glow',
+    url: '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
+    sound: 'Carnival Glow · Mix',
+  },
+  {
+    label: 'Stage Spotlight',
+    url: '/src/assets/images/creator_lisa_live_1797511359527.jpg',
+    sound: 'Midnight Encore · Beat',
+  },
+  {
+    label: 'Studio Party',
+    url: '/src/assets/images/creator_friends_studio_1797511360596.jpg',
+    sound: 'Golden Confetti · Rose',
+  },
+];
+
+function createDraftReelId(): string {
+  try {
+    return doc(collection(db, 'reels')).id;
+  } catch {
+    return `reel_${Date.now()}`;
+  }
+}
+
+export const CreateStudio: React.FC<CreateStudioProps> = ({
+  userId,
+  isSignedIn,
+  onRequireAuth,
+  onPublish,
+  onCancel,
+}) => {
+  const [draftReelId, setDraftReelId] = useState<string>(() => createDraftReelId());
+  const [captureMode, setCaptureMode] = useState<'60s' | '15s' | 'Photo' | 'Text'>('Photo');
+  const [postMode, setPostMode] = useState<'post' | 'story' | 'template'>('post');
+  const [visibility, setVisibility] = useState<'public' | 'followers' | 'private'>('public');
+  const [effectIdx, setEffectIdx] = useState(0);
+  const [showEffectsBar, setShowEffectsBar] = useState(false);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string>(TEMPLATE_BACKDROPS[2].url);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string>(TEMPLATE_BACKDROPS[2].url);
+  const [previewType, setPreviewType] = useState<'video' | 'photo' | 'text'>('photo');
+
+  const [title, setTitle] = useState('');
+  const [caption, setCaption] = useState('');
+  const [soundTitle, setSoundTitle] = useState('Original Sound · imchat reels');
+  const [shareToWeedchat, setShareToWeedchat] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const currentEffect = EFFECTS[effectIdx];
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  const startCamera = async () => {
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera access unavailable in this browser. Use Upload or Studio Templates.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+        audio: captureMode === '60s' || captureMode === '15s',
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch {
+      setCameraError('Camera permission denied. Upload a clip or pick a Studio frame below.');
+    }
+  };
+
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [cameraActive]);
+
+  const uploadBlobToStorage = async (blob: Blob, mimeType: string) => {
+    setUploading(true);
+    setStatusError(null);
+    try {
+      const result = await uploadReelAssets({
+        uid: userId,
+        reelId: draftReelId,
+        mediaBlob: blob,
+        mimeType,
+      });
+      setPreviewUrl(result.videoUrl);
+      setThumbnailUrl(result.thumbnailUrl || result.videoUrl);
+      setPreviewType(result.mediaType);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    stopCamera();
+    if (file.size > 24 * 1024 * 1024) {
+      setStatusError('Please select a video or image under 24 MB.');
+      return;
+    }
+    await uploadBlobToStorage(file, file.type || 'video/mp4');
+    if (!title.trim()) {
+      setTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 60));
+    }
+  };
+
+  const handleShutterPress = async () => {
+    if (captureMode === 'Text') {
+      stopCamera();
+      setPreviewType('text');
+      if (!title.trim()) setTitle('Late night thoughts on imchat reels');
+      return;
+    }
+
+    if (!cameraActive) {
+      await startCamera();
+      return;
+    }
+
+    if (captureMode === 'Photo') {
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = videoEl.videoWidth || 720;
+      canvas.height = videoEl.videoHeight || 1280;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              void uploadBlobToStorage(blob, 'image/jpeg');
+              stopCamera();
+            }
+          },
+          'image/jpeg',
+          0.9
+        );
+      }
+      return;
+    }
+
+    // Video recording (15s / 60s)
+    if (recording && recorderRef.current) {
+      recorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+
+    if (streamRef.current) {
+      chunksRef.current = [];
+      const recorder = new MediaRecorder(streamRef.current);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: 'video/mp4' });
+        void uploadBlobToStorage(blob, 'video/mp4');
+        stopCamera();
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSignedIn) {
+      onRequireAuth();
+      return;
+    }
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+      setStatusError('Add a short title before posting.');
+      return;
+    }
+    setPublishing(true);
+    setStatusError(null);
+    try {
+      const resolvedUrl = previewType === 'text' ? TEMPLATE_BACKDROPS[0].url : previewUrl;
+      const resolvedThumb = previewType === 'text' ? TEMPLATE_BACKDROPS[0].url : thumbnailUrl || resolvedUrl;
+      await onPublish({
+        reelId: draftReelId,
+        title: cleanTitle.slice(0, 160),
+        caption: caption.trim().slice(0, 300),
+        mediaUrl: resolvedUrl,
+        thumbnailUrl: resolvedThumb,
+        visibility,
+        mediaType: previewType,
+        postMode,
+        soundTitle: soundTitle.trim().slice(0, 100) || 'Original Sound',
+        durationLabel:
+          captureMode === '60s' ? '0:60' : captureMode === '15s' ? '0:15' : captureMode,
+        effectName: currentEffect,
+        shareToWeedchat,
+      });
+      setDraftReelId(createDraftReelId());
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed to publish.');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  return (
+    <div className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pb-24 lg:pb-8 px-4 pt-4">
+      {/* Left: Camera / Visual Capture Frame matching top-center screenshot */}
+      <div className="lg:col-span-6 flex justify-center">
+        <div className="relative w-full max-w-[380px] aspect-[9/16] rounded-[32px] overflow-hidden bg-[#121218] border border-white/10 shadow-2xl">
+          {/* Live Camera or Preview */}
+          {cameraActive ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              style={{ filter: EFFECT_CSS[currentEffect] }}
+              className="w-full h-full object-cover"
+            />
+          ) : previewType === 'video' ? (
+            <video
+              src={previewUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              style={{ filter: EFFECT_CSS[currentEffect] }}
+              className="w-full h-full object-cover"
+            />
+          ) : previewType === 'text' ? (
+            <div
+              style={{ filter: EFFECT_CSS[currentEffect] }}
+              className="w-full h-full bg-gradient-to-br from-[#2E1154] via-[#170F27] to-[#09090D] flex flex-col items-center justify-center p-8 text-center"
+            >
+              <Type className="w-8 h-8 text-[#D946EF] mb-4" />
+              <p className="font-display text-2xl font-bold text-white leading-snug">
+                {title.trim() || 'Your story text appears here'}
+              </p>
+              {caption.trim() && (
+                <p className="mt-3 text-sm text-white/75">{caption}</p>
+              )}
+            </div>
+          ) : (
+            <MediaThumb
+              src={previewUrl}
+              alt="Capture preview"
+              className="w-full h-full object-cover"
+            />
+          )}
+
+          {/* Top Bar inside Studio Frame */}
+          <div className="absolute inset-x-0 top-0 p-4 bg-gradient-to-b from-black/75 to-transparent flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                stopCamera();
+                onCancel();
+              }}
+              aria-label="Close studio"
+              className="w-10 h-10 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/75"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={cameraActive ? stopCamera : startCamera}
+              className="px-3.5 py-2 rounded-full bg-black/50 backdrop-blur-md border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 hover:bg-black/75"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#D946EF]" />
+              <span>{cameraActive ? 'Stop Camera' : 'Use Camera'}</span>
+            </button>
+          </div>
+
+          {cameraError && (
+            <div className="absolute top-16 inset-x-4 rounded-2xl bg-black/80 border border-white/15 px-3 py-2 text-xs text-white/85 text-center">
+              {cameraError}
+            </div>
+          )}
+
+          {/* Bottom Capture Controls matching Screenshot */}
+          <div className="absolute inset-x-0 bottom-0 pt-10 pb-5 px-4 bg-gradient-to-t from-black/95 via-black/75 to-transparent space-y-4">
+            {/* Effects Strip when toggled */}
+            {showEffectsBar && (
+              <div className="flex items-center justify-center gap-2">
+                {EFFECTS.map((eff, idx) => (
+                  <button
+                    key={eff}
+                    type="button"
+                    onClick={() => setEffectIdx(idx)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                      effectIdx === idx
+                        ? 'bg-[#9B1FE8] text-white'
+                        : 'bg-white/15 text-white/80 hover:bg-white/25'
+                    }`}
+                  >
+                    {eff}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* 60s | 15s | Photo | Text */}
+            <div className="flex items-center justify-center gap-2">
+              {(['60s', '15s', 'Photo', 'Text'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setCaptureMode(mode);
+                    if (mode === 'Text') {
+                      setPreviewType('text');
+                    } else if (previewType === 'text') {
+                      setPreviewType('photo');
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                    captureMode === mode
+                      ? 'bg-[#9B1FE8] text-white'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            {/* Effects — Shutter — Upload */}
+            <div className="flex items-center justify-around">
+              <button
+                type="button"
+                onClick={() => setShowEffectsBar((s) => !s)}
+                className="flex flex-col items-center gap-1 text-white/90 hover:text-white min-w-[52px]"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center">
+                  <Sparkles className="w-5 h-5 text-[#E040FB]" />
+                </div>
+                <span className="text-[11px] font-medium">Effects</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShutterPress}
+                aria-label={recording ? 'Stop recording' : 'Capture or start camera'}
+                className="w-[74px] h-[74px] rounded-full border-4 border-white flex items-center justify-center p-1 transition-transform active:scale-95"
+              >
+                <div
+                  className={`w-full h-full transition-all ${
+                    recording
+                      ? 'rounded-xl scale-50 bg-red-500'
+                      : 'rounded-full bg-[#9B1FE8]'
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex flex-col items-center gap-1 text-white/90 hover:text-white min-w-[52px]"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center overflow-hidden">
+                  {uploading ? (
+                    <Upload className="w-5 h-5 animate-bounce text-[#E040FB]" />
+                  ) : (
+                    <ImagePlus className="w-5 h-5" />
+                  )}
+                </div>
+                <span className="text-[11px] font-medium">
+                  {uploading ? 'Uploading' : 'Upload'}
+                </span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </div>
+
+            {/* Post | Story | Templates */}
+            <div className="flex items-center justify-center gap-6 pt-1 border-t border-white/10">
+              {(['post', 'story', 'template'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setPostMode(tab)}
+                  className={`pb-1 text-xs font-semibold capitalize transition-colors border-b-2 ${
+                    postMode === tab
+                      ? 'text-white border-[#9B1FE8]'
+                      : 'text-white/55 border-transparent hover:text-white/85'
+                  }`}
+                >
+                  {tab === 'template' ? 'Templates' : tab}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Right: Publish Details & WeedChat Auto-Share */}
+      <form
+        onSubmit={handleSubmit}
+        className="lg:col-span-6 bg-[#14141B] border border-white/10 rounded-3xl p-6 space-y-5"
+      >
+        <div className="space-y-1">
+          <h2 className="font-display text-xl font-bold text-white">Publish Short Video</h2>
+          <p className="text-sm text-white/60">
+            Upload a real clip, snap from your camera, or customize a template reel.
+          </p>
+        </div>
+
+        {/* Template quick picker */}
+        {postMode === 'template' && (
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-white/70">
+              Studio Backdrops
+            </label>
+            <div className="grid grid-cols-3 gap-2.5">
+              {TEMPLATE_BACKDROPS.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  onClick={() => {
+                    stopCamera();
+                    setPreviewUrl(tpl.url);
+                    setThumbnailUrl(tpl.url);
+                    setPreviewType('photo');
+                    setSoundTitle(tpl.sound);
+                  }}
+                  className={`relative rounded-2xl overflow-hidden aspect-[4/5] border transition-all ${
+                    previewUrl === tpl.url
+                      ? 'border-[#9B1FE8] ring-2 ring-[#9B1FE8]/40'
+                      : 'border-white/10 hover:border-white/30'
+                  }`}
+                >
+                  <MediaThumb src={tpl.url} alt={tpl.label} className="w-full h-full object-cover" />
+                  <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 to-transparent text-left">
+                    <span className="text-[11px] font-semibold text-white">{tpl.label}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label htmlFor="reel-title" className="block text-xs font-medium text-white/75">
+            Title
+          </label>
+          <input
+            id="reel-title"
+            type="text"
+            maxLength={160}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Backstage Golden Hour"
+            className="w-full px-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="reel-caption" className="block text-xs font-medium text-white/75">
+            Caption
+          </label>
+          <textarea
+            id="reel-caption"
+            rows={3}
+            maxLength={300}
+            value={caption}
+            onChange={(e) => setCaption(e.target.value)}
+            placeholder="Share the moment or drop a prompt for imchat.im..."
+            className="w-full px-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="reel-sound" className="block text-xs font-medium text-white/75">
+            Sound Track
+          </label>
+          <div className="relative">
+            <Music2 className="w-4 h-4 text-[#B656F5] absolute left-4 top-1/2 -translate-y-1/2" />
+            <input
+              id="reel-sound"
+              type="text"
+              maxLength={100}
+              value={soundTitle}
+              onChange={(e) => setSoundTitle(e.target.value)}
+              className="w-full pl-11 pr-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white focus:outline-none focus:border-[#9B1FE8]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-white/75">Visibility</span>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'public', label: 'Public' },
+                { id: 'followers', label: 'Followers' },
+                { id: 'private', label: 'Private' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setVisibility(opt.id)}
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                  visibility === opt.id
+                    ? 'bg-[#9B1FE8]/20 border-[#9B1FE8] text-white'
+                    : 'bg-[#0D0D12] border-white/10 text-white/65 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Share to WeedChat Toggle */}
+        <button
+          type="button"
+          onClick={() => setShareToWeedchat((s) => !s)}
+          className="w-full flex items-center justify-between gap-4 px-4 py-3.5 rounded-2xl bg-[#0D0D12] border border-white/10 hover:border-white/20 transition-colors text-left"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#9B1FE8]/20 text-[#D946EF] flex items-center justify-center shrink-0">
+              <Send className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-white">Auto-share to imchat.im</p>
+              <p className="text-xs text-white/55">Send this reel card to your connected imchat room</p>
+            </div>
+          </div>
+          <div
+            className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors ${
+              shareToWeedchat ? 'bg-[#9B1FE8] text-white' : 'bg-white/10 text-transparent'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5" />
+          </div>
+        </button>
+
+        {statusError && (
+          <p className="text-xs text-red-300 bg-red-500/15 border border-red-500/30 rounded-xl px-3.5 py-2.5">
+            {statusError}
+          </p>
+        )}
+
+        <div className="flex items-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="px-4 py-3 rounded-full bg-white/10 hover:bg-white/15 text-sm font-semibold text-white flex items-center gap-2 whitespace-nowrap"
+          >
+            <Video className="w-4 h-4" />
+            <span>Choose File</span>
+          </button>
+
+          <button
+            type="submit"
+            disabled={publishing || uploading}
+            className="flex-1 min-h-[46px] px-6 py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold transition-colors disabled:opacity-60"
+          >
+            {publishing
+              ? 'Publishing...'
+              : isSignedIn
+                ? 'Post Reel'
+                : 'Sign in to Post'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
