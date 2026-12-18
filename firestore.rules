@@ -32,21 +32,31 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isAdmin() {
+      return isVerifiedUser()
+        && (
+          request.auth.token.email == 'MobilePhonesky987@gmail.com'
+          || request.auth.token.email == 'mobilephonesky987@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
     // Validation blueprint: UserProfile at users/{USER_UID} (public non-PII profile)
-    function isValidUserProfile(data) {
+    function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
-        'uid', 'username', 'displayName', 'profileImage', 'bio', 'category',
+        'uid', 'username', 'usernameLower', 'displayName', 'profileImage', 'bio', 'category',
         'isPublic', 'followersCount', 'followingCount', 'likesCount',
         'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'username', 'displayName', 'profileImage', 'bio', 'category',
+        'uid', 'username', 'usernameLower', 'displayName', 'profileImage', 'bio', 'category',
         'isPublic', 'followersCount', 'followingCount', 'likesCount',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
-      && data.uid == request.auth.uid
+      && data.uid == userId
       && data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^@[a-zA-Z0-9_\\.]+$')
+      && data.usernameLower is string && data.usernameLower.size() >= 1 && data.usernameLower.size() <= 40 && data.usernameLower.matches('^[a-z0-9_\\.]+$')
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
       && data.profileImage is string && data.profileImage.size() <= 1000
       && data.bio is string && data.bio.size() <= 240
@@ -57,6 +67,41 @@ service cloud.firestore {
       && data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000000
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: UsernameReservation at usernames/{usernameLower}
+    function isValidUsernameReservation(data, username) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'username', 'createdAt'])
+      && username is string && username.size() >= 1 && username.size() <= 40 && username.matches('^[a-z0-9_\\.]+$')
+      && isValidId(data.uid)
+      && data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^@[a-zA-Z0-9_\\.]+$')
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: AdminUser at admins/{adminId}
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+      && isValidId(data.uid)
+      && data.uid == adminId
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.role == 'admin'
+      && data.createdAt is timestamp;
+    }
+
+    // Validation blueprint: MalwareScanReport at malware_scans/{scanId}
+    function isValidMalwareScanReport(data, scanId) {
+      return data.keys().hasAll(['scanId', 'scannedBy', 'totalChecked', 'threatsFound', 'removedCount', 'summary', 'createdAt'])
+      && data.keys().hasOnly(['scanId', 'scannedBy', 'totalChecked', 'threatsFound', 'removedCount', 'summary', 'createdAt'])
+      && isValidId(data.scanId)
+      && data.scanId == scanId
+      && isValidId(data.scannedBy)
+      && data.totalChecked is int && data.totalChecked >= 0 && data.totalChecked <= 100000
+      && data.threatsFound is int && data.threatsFound >= 0 && data.threatsFound <= 100000
+      && data.removedCount is int && data.removedCount >= 0 && data.removedCount <= 100000
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+      && data.createdAt is timestamp;
     }
 
     // Validation blueprint: PrivateUserSettings (owner-only PII + imchat config)
@@ -81,21 +126,24 @@ service cloud.firestore {
     }
 
     // Validation blueprint: Reel at reels/{REEL_ID}
-    function isValidReel(data) {
+    function isValidReel(data, reelId) {
       return data.keys().hasAll([
-        'userId', 'username', 'authorName', 'authorAvatar',
+        'reelId', 'userId', 'username', 'usernameLower', 'authorName', 'authorAvatar',
         'title', 'videoUrl', 'thumbnailUrl', 'caption', 'visibility',
         'mediaType', 'postMode', 'soundTitle', 'durationLabel', 'effectName',
         'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'userId', 'username', 'authorName', 'authorAvatar',
+        'reelId', 'userId', 'username', 'usernameLower', 'authorName', 'authorAvatar',
         'title', 'videoUrl', 'thumbnailUrl', 'caption', 'visibility',
         'mediaType', 'postMode', 'soundTitle', 'durationLabel', 'effectName',
         'likesCount', 'commentsCount', 'sharesCount', 'createdAt', 'updatedAt'
       ])
+      && isValidId(data.reelId)
+      && data.reelId == reelId
       && isValidId(data.userId)
       && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
+      && data.usernameLower is string && data.usernameLower.size() >= 1 && data.usernameLower.size() <= 40 && data.usernameLower.matches('^[a-z0-9_\\.]+$')
       && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
       && data.authorAvatar is string && data.authorAvatar.size() <= 1000
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -190,27 +238,46 @@ service cloud.firestore {
 
     // 1. Public Users Collection (users/{USER_UID}, zero PII)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (existing().isPublic == true || isOwner(userId));
-      allow list: if isSignedIn() && (existing().isPublic == true || existing().uid == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(userId) && (existing().isPublic == true || isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (existing().isPublic == true || existing().uid == request.auth.uid || isAdmin());
 
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && userId == request.auth.uid
-        && isValidUserProfile(incoming())
+      allow create: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == userId
+          )
+          || isAdmin()
+        );
 
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && isOwner(userId)
-        && isValidUserProfile(incoming())
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'displayName', 'profileImage', 'bio', 'category',
-          'followingCount', 'updatedAt'
-        ]);
+        && (
+          (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().username == existing().username
+            && (!('usernameLower' in existing()) || incoming().usernameLower == existing().usernameLower)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'profileImage', 'bio', 'category',
+              'followingCount', 'usernameLower', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'usernameLower', 'displayName', 'profileImage', 'bio', 'category',
+              'isPublic', 'followersCount', 'followingCount', 'likesCount', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if false;
 
@@ -244,30 +311,82 @@ service cloud.firestore {
       }
     }
 
+    // 1b. Unique Lowercase Username Reservations (usernames/{usernameLower})
+    match /usernames/{username} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+
+      allow create: if isValidUsernameReservation(incoming(), username)
+        && incoming().createdAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && incoming().uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == username
+          )
+          || isAdmin()
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 1c. Admins Collection
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming(), adminId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // 1d. Malware Scan Audit Logs (Admin only)
+    match /malware_scans/{scanId} {
+      allow get: if isAdmin() && isValidId(scanId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(scanId)
+        && isValidMalwareScanReport(incoming(), scanId)
+        && incoming().scannedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(scanId);
+    }
+
     // 2. Reels Collection (reels/{REEL_ID})
     match /reels/{reelId} {
-      allow get: if isSignedIn() && isValidId(reelId) && (existing().visibility == 'public' || existing().userId == request.auth.uid);
-      allow list: if isSignedIn() && (existing().visibility == 'public' || existing().userId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(reelId) && (existing().visibility == 'public' || existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().visibility == 'public' || existing().userId == request.auth.uid || isAdmin());
 
-      allow create: if isVerifiedUser()
-        && isValidId(reelId)
-        && isValidReel(incoming())
-        && incoming().userId == request.auth.uid
+      allow create: if isValidId(reelId)
+        && isValidReel(incoming(), reelId)
         && incoming().likesCount == 0
         && incoming().commentsCount == 0
         && incoming().sharesCount == 0
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isVerifiedUser() && incoming().userId == request.auth.uid)
+          || isAdmin()
+        );
 
       allow update: if isVerifiedUser()
         && isValidId(reelId)
-        && isValidReel(incoming())
+        && isValidReel(incoming(), reelId)
+        && incoming().reelId == existing().reelId
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
-            existing().userId == request.auth.uid
+            (existing().userId == request.auth.uid || isAdmin())
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'visibility', 'updatedAt'])
           ) ||
           (
@@ -287,7 +406,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(reelId) && existing().userId == request.auth.uid;
+      allow delete: if isValidId(reelId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
 
       // 2a. Reel Comments subcollection (Master Gate checks parent /reels/{reelId})
       match /comments/{commentId} {
@@ -297,14 +416,16 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/reels/$(reelId))
           && (
             get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
-            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid
+            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid ||
+            isAdmin()
           );
 
         allow list: if isSignedIn()
           && exists(/databases/$(database)/documents/reels/$(reelId))
           && (
             get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
-            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid
+            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid ||
+            isAdmin()
           );
 
         allow create: if isVerifiedUser()
@@ -320,10 +441,9 @@ service cloud.firestore {
 
         allow update: if false;
 
-        allow delete: if isVerifiedUser()
-          && isValidId(reelId)
+        allow delete: if isValidId(reelId)
           && isValidId(commentId)
-          && existing().userId == request.auth.uid;
+          && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
       }
     }
 

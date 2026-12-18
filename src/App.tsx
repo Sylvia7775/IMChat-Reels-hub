@@ -32,12 +32,14 @@ import {
   Radio,
   Search,
   Send,
+  ShieldAlert,
   User as UserIcon,
   Users,
   X,
 } from 'lucide-react';
+import { AdminPanel } from './components/AdminPanel';
 import { CreateStudio, NewVideoDraft } from './components/CreateStudio';
-import { GetStartedModal } from './components/GetStartedModal';
+import { GetStartedModal, ImchatSessionUser } from './components/GetStartedModal';
 import { MediaThumb } from './components/MediaThumb';
 import { ProfileView } from './components/ProfileView';
 import { ReelPlayer } from './components/ReelPlayer';
@@ -58,18 +60,81 @@ import {
   googleProvider,
   handleFirestoreError,
 } from './lib/firebase';
-import { DEFAULT_IMCHAT_URL, buildImchatMessageUrl } from './lib/imchat';
+import {
+  DEFAULT_IMCHAT_URL,
+  buildImchatMessageUrl,
+  isTrustedImchatOrigin,
+  sanitizeMediaUrl,
+} from './lib/imchat';
+import { executeRecaptcha } from './lib/recaptcha';
+import {
+  getAuthenticatedUser,
+  isAdminUser,
+  uploadProfileAvatarImage,
+  uploadReel,
+} from './lib/userService';
 
-type AppTab = 'home' | 'trending' | 'following' | 'create' | 'search' | 'profile';
+type AppTab = 'home' | 'trending' | 'following' | 'create' | 'search' | 'profile' | 'admin';
 type FeedFilter = 'trending' | 'live' | 'following';
 type DrawerTab = 'weedchat' | 'comments';
 
 const DEFAULT_WEEDCHAT_CONFIG: WeedchatConfig = {
   weedchatAppUrl: DEFAULT_IMCHAT_URL,
   weedchatChannel: '#general',
-  weedchatHandle: '@imchat_user',
+  weedchatHandle: '',
   autoShareToWeedchat: false,
 };
+
+const RESERVED_GUEST_NAMES = new Set([
+  'guest',
+  '@guest',
+  'guest creator',
+  '@guest_creator',
+  'imchat reels guest',
+  'anonymous',
+]);
+
+function sanitizeGuestName(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (cleaned.length < 2 || cleaned.startsWith('@') || RESERVED_GUEST_NAMES.has(cleaned.toLowerCase())) {
+    return '';
+  }
+  return cleaned;
+}
+
+function loadLocalGuestName(): string {
+  try {
+    return sanitizeGuestName(localStorage.getItem('imchat_reels_guest_name') || '');
+  } catch {
+    return '';
+  }
+}
+
+function loadLocalGuestBio(): string {
+  try {
+    return (localStorage.getItem('imchat_reels_guest_bio') || '').slice(0, 240);
+  } catch {
+    return '';
+  }
+}
+
+function loadLocalCustomAvatars(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem('imchat_custom_avatars_v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, string> = {};
+    for (const [uid, val] of Object.entries(parsed)) {
+      if (typeof val === 'string') {
+        const safe = sanitizeMediaUrl(val);
+        if (safe) clean[uid] = safe;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
 
 function loadLocalWeedchatConfig(): WeedchatConfig {
   try {
@@ -86,6 +151,14 @@ function loadLocalWeedchatConfig(): WeedchatConfig {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [imchatSession, setImchatSession] = useState<{
+    token: string;
+    user: ImchatSessionUser;
+  } | null>(null);
+  const [guestName, setGuestName] = useState<string>(loadLocalGuestName);
+  const [guestBio, setGuestBio] = useState<string>(loadLocalGuestBio);
+  const [guestDismissed, setGuestDismissed] = useState<boolean>(() => Boolean(loadLocalGuestName()));
+  const [forceGuestPrompt, setForceGuestPrompt] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -96,6 +169,11 @@ export default function App() {
   const [viewedCreatorId, setViewedCreatorId] = useState<string | null>(null);
 
   const [userVideos, setUserVideos] = useState<VideoItem[]>([]);
+  const [imchatSyncedVideos, setImchatSyncedVideos] = useState<VideoItem[]>([]);
+  const [imchatAvatarByUid, setImchatAvatarByUid] = useState<Record<string, string>>({});
+  const [customAvatarsByUid, setCustomAvatarsByUid] =
+    useState<Record<string, string>>(loadLocalCustomAvatars);
+  const customAvatarsRef = useRef<Record<string, string>>(customAvatarsByUid);
   const [userCreators, setUserCreators] = useState<CreatorItem[]>([]);
   const [myProfile, setMyProfile] = useState<CreatorItem | null>(null);
   const [followedIds, setFollowedIds] = useState<Set<string>>(
@@ -136,82 +214,264 @@ export default function App() {
     return unsub;
   }, []);
 
+  useEffect(() => {
+    customAvatarsRef.current = customAvatarsByUid;
+  }, [customAvatarsByUid]);
+
+  // Send not-logged-in user to embedded imchat login & Sign up form on entry (unless guest entered their name)
+  useEffect(() => {
+    if (authReady && !user && !imchatSession && (!guestDismissed || !guestName)) {
+      setShowAuthModal(true);
+    }
+  }, [authReady, user, imchatSession, guestDismissed, guestName]);
+
+  const syncProfileMediaFromImchat = useCallback(
+    async (
+      targetUid: string,
+      targetHandle: string,
+      targetName: string,
+      fallbackAvatar: string,
+      options?: { forceOverwriteAvatar?: boolean }
+    ) => {
+      if (!targetUid && !targetHandle) return;
+      try {
+        const res = await fetch(
+          `/api/imchat/profile-media?uid=${encodeURIComponent(targetUid)}&handle=${encodeURIComponent(targetHandle)}`
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          profileImage?: string;
+          displayName?: string;
+          username?: string;
+          videos?: Array<{
+            id: string;
+            title: string;
+            caption: string;
+            videoUrl: string;
+            thumbnailUrl: string;
+            mediaType: 'video' | 'photo';
+            durationLabel: string;
+            soundTitle: string;
+          }>;
+        };
+
+        const customAvatar = customAvatarsRef.current[targetUid];
+        const resolvedAvatar = sanitizeMediaUrl(data.profileImage);
+        if (resolvedAvatar && (options?.forceOverwriteAvatar || !customAvatar)) {
+          setImchatAvatarByUid((prev) => ({ ...prev, [targetUid]: resolvedAvatar }));
+          setMyProfile((prev) =>
+            prev && prev.uid === targetUid
+              ? { ...prev, avatarUrl: resolvedAvatar, coverUrl: resolvedAvatar }
+              : prev
+          );
+        }
+
+        if (Array.isArray(data.videos) && data.videos.length > 0) {
+          const mapped: VideoItem[] = data.videos.map((v) => ({
+            id: v.id,
+            authorId: targetUid,
+            authorHandle: data.username || targetHandle || '@creator',
+            authorName: data.displayName || targetName || 'Creator',
+            authorAvatar: customAvatar || resolvedAvatar || fallbackAvatar,
+            title: v.title,
+            caption: v.caption,
+            mediaUrl: v.videoUrl,
+            thumbnailUrl: v.thumbnailUrl || v.videoUrl,
+            visibility: 'public',
+            mediaType: v.mediaType || 'video',
+            postMode: 'post',
+            soundTitle: v.soundTitle || 'imchat Audio',
+            durationLabel: v.durationLabel || '0:15',
+            effectName: 'Natural',
+            isPublic: true,
+            likesCount: 0,
+            commentsCount: 0,
+            sharesCount: 0,
+            category: 'Community',
+            isShowcase: false,
+          }));
+          setImchatSyncedVideos((prev) => {
+            const byId = new Map(prev.map((item) => [item.id, item]));
+            mapped.forEach((item) => byId.set(item.id, item));
+            return Array.from(byId.values());
+          });
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    []
+  );
+
+  // Listen to trusted postMessage events & query parameters from partner imchat apps
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paramAvatar = sanitizeMediaUrl(params.get('avatar') || params.get('profileImage'));
+    const paramUid = params.get('uid')?.trim() || '';
+    const paramHandle = params.get('handle')?.trim() || params.get('username')?.trim() || '';
+    const paramVideoUrl = sanitizeMediaUrl(params.get('video_url') || params.get('videoUrl'));
+
+    if (paramAvatar && paramUid) {
+      setImchatAvatarByUid((prev) => ({ ...prev, [paramUid]: paramAvatar }));
+    }
+    if (paramUid || paramHandle) {
+      void syncProfileMediaFromImchat(
+        paramUid || paramHandle,
+        paramHandle,
+        params.get('name') || 'imchat Creator',
+        paramAvatar || '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
+      );
+    }
+    if (paramVideoUrl) {
+      void fetch('/api/reels/import-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: paramVideoUrl,
+          title: params.get('title') || 'imchat Video',
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { url?: string; mediaType?: 'video' | 'photo' } | null) => {
+          if (!data?.url) return;
+          const targetAuthorId = paramUid || user?.uid || imchatSession?.user.uid || 'imchat_partner';
+          const importedItem: VideoItem = {
+            id: `imchat_url_${Date.now()}`,
+            authorId: targetAuthorId,
+            authorHandle: paramHandle || '@imchat_creator',
+            authorName: params.get('name') || 'imchat Creator',
+            authorAvatar:
+              paramAvatar || '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
+            title: (params.get('title') || 'Shared from imchat').slice(0, 160),
+            caption: '',
+            mediaUrl: data.url,
+            thumbnailUrl: data.url,
+            visibility: 'public',
+            mediaType: data.mediaType || 'video',
+            postMode: 'post',
+            soundTitle: 'imchat Audio',
+            durationLabel: '0:15',
+            effectName: 'Natural',
+            isPublic: true,
+            likesCount: 0,
+            commentsCount: 0,
+            sharesCount: 0,
+            category: 'Community',
+            isShowcase: false,
+          };
+          setImchatSyncedVideos((prev) => [importedItem, ...prev]);
+        })
+        .catch(() => {});
+    }
+
+    const onPartnerMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin && !isTrustedImchatOrigin(event.origin)) {
+        return;
+      }
+      const msg = (event.data || {}) as Record<string, unknown>;
+      if (msg.type === 'imchat:sync-profile') {
+        const uid = String(msg.uid || user?.uid || imchatSession?.user.uid || '');
+        const handle = String(msg.username || msg.handle || '@imchat_creator');
+        const name = String(msg.displayName || 'Creator');
+        const avatar = sanitizeMediaUrl(msg.profileImage || msg.avatarUrl);
+        if (avatar && uid && !customAvatarsRef.current[uid]) {
+          setImchatAvatarByUid((prev) => ({ ...prev, [uid]: avatar }));
+        }
+        void fetch('/api/imchat/sync-media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid,
+            username: handle,
+            displayName: name,
+            profileImage: avatar,
+            videos: Array.isArray(msg.videos) ? msg.videos : [],
+          }),
+        }).then(() => syncProfileMediaFromImchat(uid, handle, name, avatar));
+      } else if (msg.type === 'imchat:upload-reel' && typeof msg.videoUrl === 'string') {
+        const safeVideo = sanitizeMediaUrl(msg.videoUrl);
+        if (!safeVideo) return;
+        const importedItem: VideoItem = {
+          id: `imchat_msg_${Date.now()}`,
+          authorId: String(msg.userId || user?.uid || imchatSession?.user.uid || 'imchat_partner'),
+          authorHandle: String(msg.username || '@imchat_creator'),
+          authorName: String(msg.authorName || 'imchat Creator'),
+          authorAvatar:
+            sanitizeMediaUrl(msg.authorAvatar) ||
+            '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
+          title: String(msg.title || 'Uploaded from imchat').slice(0, 160),
+          caption: String(msg.caption || '').slice(0, 300),
+          mediaUrl: safeVideo,
+          thumbnailUrl: sanitizeMediaUrl(msg.thumbnailUrl) || safeVideo,
+          visibility: 'public',
+          mediaType: 'video',
+          postMode: 'post',
+          soundTitle: 'imchat Audio',
+          durationLabel: '0:15',
+          effectName: 'Natural',
+          isPublic: true,
+          likesCount: 0,
+          commentsCount: 0,
+          sharesCount: 0,
+          category: 'Community',
+          isShowcase: false,
+        };
+        setImchatSyncedVideos((prev) => [importedItem, ...prev]);
+        showToast(`Received reel "${importedItem.title}" from imchat`);
+      }
+    };
+
+    window.addEventListener('message', onPartnerMessage);
+    return () => window.removeEventListener('message', onPartnerMessage);
+  }, [imchatSession?.user.uid, showToast, syncProfileMediaFromImchat, user?.uid]);
+
   // Load Firestore data ONLY when authReady && user is authenticated
   useEffect(() => {
     if (!authReady || !user) {
       setUserVideos([]);
       setUserCreators([]);
-      setMyProfile(null);
+      if (!imchatSession) {
+        setMyProfile(null);
+      }
       return;
     }
 
     const uid = user.uid;
 
     const hydrateUserWorkspace = async () => {
-      // 1. Ensure user's public profile exists at users/{USER_UID}
+      // 1. Ensure user's public profile exists via getAuthenticatedUser() + atomic usernames/{usernameLower}
       const profilePath = `users/${uid}`;
+      const googlePhoto = sanitizeMediaUrl(user.photoURL);
+      let resolvedUsername = '@creator';
+      let resolvedDisplayName = user.displayName || 'Creator';
+      let resolvedAvatar =
+        googlePhoto || '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
       try {
-        const snap = await getDoc(doc(db, 'users', uid));
-        if (snap.exists()) {
-          const data = snap.data() as Record<string, unknown>;
-          const avatar = String(
-            data.profileImage || '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
-          );
-          setMyProfile({
-            uid,
-            handle: String(data.username || '@creator'),
-            displayName: String(data.displayName || user.displayName || 'Creator'),
-            bio: String(data.bio || ''),
-            avatarUrl: avatar,
-            coverUrl: avatar,
-            category: String(data.category || 'Creator'),
-            followersCount: Number(data.followersCount || 0),
-            followingCount: Number(data.followingCount || 0),
-            likesCount: Number(data.likesCount || 0),
-          });
-        } else if (user.emailVerified) {
-          const baseName = (user.displayName || 'Creator').slice(0, 60);
-          const cleanSlug =
-            baseName
-              .toLowerCase()
-              .replace(/[^a-z0-9_]/g, '_')
-              .replace(/^_+|_+$/g, '')
-              .slice(0, 20) || 'creator';
-          const initialUsername = `@${cleanSlug}_${uid.slice(0, 4)}`;
-          const initialAvatar =
-            '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
-
-          await setDoc(doc(db, 'users', uid), {
-            uid,
-            username: initialUsername,
-            displayName: baseName,
-            profileImage: initialAvatar,
-            bio: 'Sharing short clips and live moments on imchat reels.',
-            category: 'Creator',
-            isPublic: true,
-            followersCount: 0,
-            followingCount: 0,
-            likesCount: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          setMyProfile({
-            uid,
-            handle: initialUsername,
-            displayName: baseName,
-            bio: 'Sharing short clips and live moments on imchat reels.',
-            avatarUrl: initialAvatar,
-            coverUrl: initialAvatar,
-            category: 'Creator',
-            followersCount: 0,
-            followingCount: 0,
-            likesCount: 0,
-          });
-        }
+        const profile = await getAuthenticatedUser();
+        const customAv = customAvatarsRef.current[uid];
+        resolvedUsername = profile.username;
+        resolvedDisplayName = profile.displayName;
+        resolvedAvatar = customAv || profile.profileImage;
+        setMyProfile({
+          uid: profile.uid,
+          handle: profile.username,
+          displayName: profile.displayName,
+          bio: profile.bio,
+          avatarUrl: resolvedAvatar,
+          coverUrl: resolvedAvatar,
+          category: profile.category,
+          followersCount: profile.followersCount,
+          followingCount: profile.followingCount,
+          likesCount: profile.likesCount,
+        });
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, profilePath);
+        if (user.emailVerified) {
+          handleFirestoreError(err, OperationType.GET, profilePath);
+        }
       }
+
+      void syncProfileMediaFromImchat(uid, resolvedUsername, resolvedDisplayName, resolvedAvatar);
 
       // 2. Load private WeedChat / imchat settings
       const settingsPath = `users/${uid}/private/settings`;
@@ -242,9 +502,9 @@ export default function App() {
         const creatorSnaps = await getDocs(creatorsQ);
         const loadedCreators: CreatorItem[] = creatorSnaps.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
-          const av = String(
-            data.profileImage || '/src/assets/images/creator_milan_street_1797511360093.jpg'
-          );
+          const av =
+            sanitizeMediaUrl((data.profileImage || data.avatarUrl) as string | undefined) ||
+            '/src/assets/images/creator_milan_street_1797511360093.jpg';
           return {
             uid: String(data.uid || d.id),
             handle: String(data.username || '@creator'),
@@ -263,12 +523,16 @@ export default function App() {
         handleFirestoreError(err, OperationType.LIST, 'users');
       }
 
-      // 4. Load public reels + current user's own reels from reels/{REEL_ID}
+      // 4. Load public reels + current user's own reels (and all reels if admin) from reels/{REEL_ID}
       try {
-        const [publicReelSnaps, myReelSnaps] = await Promise.all([
+        const reelQueries = [
           getDocs(query(collection(db, 'reels'), where('visibility', '==', 'public'), limit(30))),
           getDocs(query(collection(db, 'reels'), where('userId', '==', uid), limit(30))),
-        ]);
+        ];
+        if (isAdminUser(user.email, user.emailVerified)) {
+          reelQueries.push(getDocs(query(collection(db, 'reels'), limit(80))));
+        }
+        const reelResults = await Promise.all(reelQueries);
 
         const reelMap = new Map<string, { item: VideoItem; createdAtMs: number }>();
         const ingestSnapshot = (d: { id: string; data: () => Record<string, unknown> }) => {
@@ -305,8 +569,7 @@ export default function App() {
           reelMap.set(d.id, { item, createdAtMs });
         };
 
-        publicReelSnaps.docs.forEach(ingestSnapshot);
-        myReelSnaps.docs.forEach(ingestSnapshot);
+        reelResults.forEach((snap) => snap.docs.forEach(ingestSnapshot));
 
         const sortedVideos = Array.from(reelMap.values())
           .sort((a, b) => b.createdAtMs - a.createdAtMs)
@@ -352,16 +615,34 @@ export default function App() {
     void hydrateUserWorkspace();
   }, [authReady, user]);
 
-  // Combined datasets
-  const allVideos = useMemo(() => [...userVideos, ...SHOWCASE_VIDEOS], [userVideos]);
+  // Combined datasets (deduplicate synced imchat videos & Firestore reels + apply custom camera avatars)
+  const allVideos = useMemo(() => {
+    const map = new Map<string, VideoItem>();
+    [...userVideos, ...imchatSyncedVideos, ...SHOWCASE_VIDEOS].forEach((v) => {
+      if (!map.has(v.id)) {
+        const av = customAvatarsByUid[v.authorId] || imchatAvatarByUid[v.authorId];
+        map.set(v.id, av ? { ...v, authorAvatar: av } : v);
+      }
+    });
+    return Array.from(map.values());
+  }, [userVideos, imchatSyncedVideos, customAvatarsByUid, imchatAvatarByUid]);
 
   const allCreators = useMemo(() => {
     const map = new Map<string, CreatorItem>();
-    SHOWCASE_CREATORS.forEach((c) => map.set(c.uid, c));
-    userCreators.forEach((c) => map.set(c.uid, c));
-    if (myProfile) map.set(myProfile.uid, myProfile);
+    SHOWCASE_CREATORS.forEach((c) => {
+      const av = customAvatarsByUid[c.uid] || imchatAvatarByUid[c.uid];
+      map.set(c.uid, av ? { ...c, avatarUrl: av, coverUrl: av } : c);
+    });
+    userCreators.forEach((c) => {
+      const av = customAvatarsByUid[c.uid] || imchatAvatarByUid[c.uid];
+      map.set(c.uid, av ? { ...c, avatarUrl: av, coverUrl: av } : c);
+    });
+    if (myProfile) {
+      const av = customAvatarsByUid[myProfile.uid] || imchatAvatarByUid[myProfile.uid];
+      map.set(myProfile.uid, av ? { ...myProfile, avatarUrl: av, coverUrl: av } : myProfile);
+    }
     return Array.from(map.values());
-  }, [userCreators, myProfile]);
+  }, [userCreators, myProfile, imchatAvatarByUid, customAvatarsByUid]);
 
   const feedVideos = useMemo(() => {
     const visibleFeed = allVideos.filter(
@@ -433,8 +714,14 @@ export default function App() {
     setIsSigningIn(true);
     setAuthError(null);
     try {
+      await executeRecaptcha('google_login');
       await signInWithPopup(auth, googleProvider);
+      setForceGuestPrompt(false);
+      setGuestDismissed(true);
       setShowAuthModal(false);
+      // After user logs in from imchat reels, redirect directly to her reel profile page
+      setViewedCreatorId(null);
+      setActiveTab('profile');
       showToast('Signed in with Google');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
@@ -443,8 +730,61 @@ export default function App() {
     }
   };
 
+  const handleImchatAuthSuccess = (payload: {
+    token: string;
+    user: ImchatSessionUser;
+    redirectTarget: 'reel_profile' | 'imchat_profile';
+    imchatProfileUrl: string;
+  }) => {
+    const customAv = customAvatarsRef.current[payload.user.uid];
+    const nextAvatar =
+      customAv ||
+      sanitizeMediaUrl(payload.user.profileImage) ||
+      '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
+    setImchatSession({ token: payload.token, user: payload.user });
+    setForceGuestPrompt(false);
+    setGuestDismissed(true);
+    setMyProfile({
+      uid: payload.user.uid,
+      handle: payload.user.username,
+      displayName: payload.user.displayName,
+      bio: payload.user.bio,
+      avatarUrl: nextAvatar,
+      coverUrl: nextAvatar,
+      category: payload.user.category || 'Creator',
+      followersCount: 0,
+      followingCount: followedIds.size,
+      likesCount: likedIds.size,
+    });
+    setImchatAvatarByUid((prev) => ({ ...prev, [payload.user.uid]: nextAvatar }));
+    void syncProfileMediaFromImchat(
+      payload.user.uid,
+      payload.user.username,
+      payload.user.displayName,
+      nextAvatar
+    );
+
+    if (payload.redirectTarget === 'reel_profile') {
+      // Login from imchat reels redirects to her reel profile page (not imchat.im)
+      setShowAuthModal(false);
+      setViewedCreatorId(null);
+      setActiveTab('profile');
+      showToast(`Welcome back, ${payload.user.displayName}`);
+    } else {
+      // Sign up from imchat keeps the imchat.im profile redirect panel open
+      showToast('Signed up with imchat.im');
+    }
+  };
+
   const handleSignOut = async () => {
-    await signOut(auth);
+    if (user) {
+      await signOut(auth);
+    }
+    setImchatSession(null);
+    setMyProfile(null);
+    setGuestDismissed(Boolean(guestName));
+    setActiveTab('home');
     showToast('Signed out');
   };
 
@@ -552,49 +892,50 @@ export default function App() {
   };
 
   const handlePublishReel = async (draft: NewVideoDraft) => {
-    if (!user || !user.emailVerified) {
+    const isFirebaseVerified = Boolean(user && user.emailVerified);
+    const activeUid = user?.uid || imchatSession?.user.uid;
+    if (!activeUid) {
       setShowAuthModal(true);
       return;
     }
 
-    const username = myProfile?.handle || '@creator';
-    const authorName = myProfile?.displayName || user.displayName || 'Creator';
-    const authorAvatar =
-      myProfile?.avatarUrl || '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+    let username = myProfile?.handle || imchatSession?.user.username || '@creator';
+    let authorName =
+      myProfile?.displayName || user?.displayName || imchatSession?.user.displayName || 'Creator';
+    let authorAvatar =
+      myProfile?.avatarUrl ||
+      sanitizeMediaUrl(user?.photoURL) ||
+      '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
 
-    const targetReelId = /^[a-zA-Z0-9_-]+$/.test(draft.reelId)
+    let targetReelId = /^[a-zA-Z0-9_-]+$/.test(draft.reelId)
       ? draft.reelId
-      : doc(collection(db, 'reels')).id;
+      : `reel_${Date.now()}`;
 
-    try {
-      await setDoc(doc(db, 'reels', targetReelId), {
-        userId: user.uid,
-        username,
-        authorName,
-        authorAvatar,
-        title: draft.title.slice(0, 160),
-        videoUrl: draft.mediaUrl.slice(0, 1000),
-        thumbnailUrl: (draft.thumbnailUrl || draft.mediaUrl).slice(0, 1000),
-        caption: draft.caption.slice(0, 300),
+    if (isFirebaseVerified && user) {
+      const uploaded = await uploadReel({
+        reelId: targetReelId,
+        videoUrl: draft.mediaUrl,
+        thumbnailUrl: draft.thumbnailUrl || draft.mediaUrl,
+        title: draft.title,
+        caption: draft.caption,
         visibility: draft.visibility,
         mediaType: draft.mediaType,
         postMode: draft.postMode,
-        soundTitle: draft.soundTitle.slice(0, 100),
-        durationLabel: draft.durationLabel.slice(0, 16),
-        effectName: draft.effectName.slice(0, 40),
-        likesCount: 0,
-        commentsCount: 0,
-        sharesCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        soundTitle: draft.soundTitle,
+        durationLabel: draft.durationLabel,
+        effectName: draft.effectName,
+        authorName,
+        authorAvatar,
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `reels/${targetReelId}`);
+      targetReelId = uploaded.reelId;
+      username = uploaded.profile.username;
+      authorName = uploaded.profile.displayName;
+      authorAvatar = uploaded.profile.profileImage;
     }
 
     const createdItem: VideoItem = {
       id: targetReelId,
-      authorId: user.uid,
+      authorId: activeUid,
       authorHandle: username,
       authorName,
       authorAvatar,
@@ -617,6 +958,29 @@ export default function App() {
     };
 
     setUserVideos((prev) => [createdItem, ...prev]);
+
+    void fetch('/api/imchat/sync-media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: activeUid,
+        username,
+        displayName: authorName,
+        profileImage: authorAvatar,
+        videos: [
+          {
+            id: createdItem.id,
+            title: createdItem.title,
+            caption: createdItem.caption,
+            videoUrl: createdItem.mediaUrl,
+            thumbnailUrl: createdItem.thumbnailUrl,
+            mediaType: createdItem.mediaType === 'photo' ? 'photo' : 'video',
+            durationLabel: createdItem.durationLabel,
+            soundTitle: createdItem.soundTitle,
+          },
+        ],
+      }),
+    }).catch(() => {});
 
     if (draft.shareToWeedchat) {
       await fetch('/api/weedchat/share', {
@@ -700,19 +1064,35 @@ export default function App() {
     }
   };
 
+  const requireGuestNameIfNeeded = useCallback((): boolean => {
+    if (user || imchatSession || sanitizeGuestName(guestName)) {
+      return true;
+    }
+    setForceGuestPrompt(true);
+    setShowAuthModal(true);
+    showToast('Please enter your name before continuing as a guest.');
+    return false;
+  }, [user, imchatSession, guestName, showToast]);
+
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeVideo) return;
+    if (!requireGuestNameIfNeeded()) return;
     const clean = commentText.trim();
     if (!clean) return;
 
-    const authorName = myProfile?.displayName || user?.displayName || 'Guest Creator';
-    const username = myProfile?.handle || '@guest';
+    const guestOnly = !user && !imchatSession;
+    const authorName = guestOnly
+      ? guestName
+      : myProfile?.displayName || user?.displayName || imchatSession?.user.displayName || 'Creator';
+    const username = guestOnly
+      ? ''
+      : myProfile?.handle || imchatSession?.user.username || '@creator';
 
     const newComment: CommentItem = {
       id: `cmt_${Date.now()}`,
       videoId: activeVideo.id,
-      authorId: user?.uid || 'guest',
+      authorId: user?.uid || imchatSession?.user.uid || 'guest_profile',
       authorName,
       authorHandle: username,
       text: clean,
@@ -733,7 +1113,7 @@ export default function App() {
         body: JSON.stringify({
           targetUrl: weedchatConfig.weedchatAppUrl,
           channel: weedchatConfig.weedchatChannel || '#general',
-          senderHandle: weedchatConfig.weedchatHandle || username,
+          senderHandle: guestOnly ? '' : weedchatConfig.weedchatHandle || username,
           senderName: authorName,
           text: `${clean} (on "${activeVideo.title}")`,
           videoCard: {
@@ -768,30 +1148,158 @@ export default function App() {
     }
   };
 
-  const handleSaveProfile = async (displayName: string, handle: string, bio: string) => {
-    if (!user || !user.emailVerified || !myProfile) return;
-    const normalizedHandle = handle.startsWith('@') ? handle : `@${handle}`;
-    const safeUsername =
-      normalizedHandle.replace(/[^@a-zA-Z0-9_.]/g, '').slice(0, 40) || '@creator';
+  const handleUploadAvatar = async (file: File, targetUid: string): Promise<string> => {
+    const nextUrl = await uploadProfileAvatarImage(file);
+    const effectiveUid = targetUid || user?.uid || imchatSession?.user.uid || 'guest_profile';
+
+    setCustomAvatarsByUid((prev) => {
+      const updated = { ...prev, [effectiveUid]: nextUrl };
+      customAvatarsRef.current = updated;
+      try {
+        localStorage.setItem('imchat_custom_avatars_v1', JSON.stringify(updated));
+      } catch {
+        // ignore storage errors
+      }
+      return updated;
+    });
+
+    setImchatAvatarByUid((prev) => ({ ...prev, [effectiveUid]: nextUrl }));
+    setMyProfile((prev) =>
+      prev && prev.uid === effectiveUid
+        ? { ...prev, avatarUrl: nextUrl, coverUrl: nextUrl }
+        : prev
+    );
+    setUserCreators((prev) =>
+      prev.map((c) =>
+        c.uid === effectiveUid ? { ...c, avatarUrl: nextUrl, coverUrl: nextUrl } : c
+      )
+    );
+    setUserVideos((prev) =>
+      prev.map((v) =>
+        v.authorId === effectiveUid ? { ...v, authorAvatar: nextUrl } : v
+      )
+    );
+
+    if (user && user.emailVerified && effectiveUid === user.uid) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          profileImage: nextUrl,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    }
+
+    if (effectiveUid !== 'guest_profile') {
+      const targetCreator = allCreators.find((c) => c.uid === effectiveUid);
+      void fetch('/api/imchat/sync-media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: effectiveUid,
+          username: targetCreator?.handle || myProfile?.handle || '',
+          displayName: targetCreator?.displayName || myProfile?.displayName || 'Creator',
+          profileImage: nextUrl,
+          videos: [],
+        }),
+      }).catch(() => {});
+    }
+
+    showToast('Profile image updated');
+    return nextUrl;
+  };
+
+  const handleSaveProfile = async (
+    displayName: string,
+    _handle: string,
+    bio: string,
+    profileImage?: string
+  ) => {
+    const activeUid = user?.uid || imchatSession?.user.uid;
+    if (!activeUid) {
+      const validGuest = sanitizeGuestName(displayName);
+      if (!validGuest) {
+        showToast('Please enter your real name (no @guest username).');
+        return;
+      }
+      const nextBio = bio.trim().slice(0, 240);
+      setGuestName(validGuest);
+      setGuestBio(nextBio);
+      try {
+        localStorage.setItem('imchat_reels_guest_name', validGuest);
+        localStorage.setItem('imchat_reels_guest_bio', nextBio);
+      } catch {
+        // ignore storage errors
+      }
+      const cleanAvatar = sanitizeMediaUrl(profileImage);
+      if (cleanAvatar) {
+        setCustomAvatarsByUid((prev) => {
+          const updated = { ...prev, guest_profile: cleanAvatar };
+          customAvatarsRef.current = updated;
+          try {
+            localStorage.setItem('imchat_custom_avatars_v1', JSON.stringify(updated));
+          } catch {
+            // ignore storage errors
+          }
+          return updated;
+        });
+        setImchatAvatarByUid((prev) => ({ ...prev, guest_profile: cleanAvatar }));
+      }
+      showToast('Guest profile updated');
+      return;
+    }
+
+    if (!myProfile) return;
+    const cleanAvatar = sanitizeMediaUrl(profileImage) || myProfile.avatarUrl;
     const next: CreatorItem = {
       ...myProfile,
       displayName: displayName.trim().slice(0, 60) || myProfile.displayName,
-      handle: safeUsername,
       bio: bio.trim().slice(0, 240),
+      avatarUrl: cleanAvatar,
+      coverUrl: cleanAvatar,
     };
     setMyProfile(next);
-
-    try {
-      await updateDoc(doc(db, 'users', user.uid), {
-        displayName: next.displayName,
-        username: next.handle,
-        bio: next.bio,
-        updatedAt: serverTimestamp(),
+    setImchatAvatarByUid((prev) => ({ ...prev, [activeUid]: cleanAvatar }));
+    if (cleanAvatar !== myProfile.avatarUrl) {
+      setCustomAvatarsByUid((prev) => {
+        const updated = { ...prev, [activeUid]: cleanAvatar };
+        customAvatarsRef.current = updated;
+        try {
+          localStorage.setItem('imchat_custom_avatars_v1', JSON.stringify(updated));
+        } catch {
+          // ignore storage errors
+        }
+        return updated;
       });
-      showToast('Profile updated');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     }
+
+    if (user && user.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          displayName: next.displayName,
+          profileImage: cleanAvatar,
+          bio: next.bio,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    }
+
+    void fetch('/api/imchat/sync-media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: activeUid,
+        username: next.handle,
+        displayName: next.displayName,
+        profileImage: cleanAvatar,
+        videos: [],
+      }),
+    }).catch(() => {});
+
+    showToast('Profile updated');
   };
 
   const handleJumpToVideo = (videoId: string) => {
@@ -809,40 +1317,83 @@ export default function App() {
     setActiveTab('profile');
   };
 
+  const isAuthenticated = Boolean(user || imchatSession);
+  const isGuestSession = !isAuthenticated && Boolean(guestName);
+  const authenticatedUid = user?.uid || imchatSession?.user.uid || null;
+  const isAdmin = isAdminUser(user?.email, user?.emailVerified);
+
   // Profile target resolution
   const activeProfileCreator: CreatorItem = useMemo(() => {
     if (viewedCreatorId) {
-      return (
-        allCreators.find((c) => c.uid === viewedCreatorId) ||
-        SHOWCASE_CREATORS[0]
-      );
+      const found =
+        allCreators.find((c) => c.uid === viewedCreatorId) || SHOWCASE_CREATORS[0];
+      const av = customAvatarsByUid[found.uid] || imchatAvatarByUid[found.uid];
+      return av ? { ...found, avatarUrl: av, coverUrl: av } : found;
     }
-    if (myProfile) return myProfile;
+    if (myProfile) {
+      const av = customAvatarsByUid[myProfile.uid] || imchatAvatarByUid[myProfile.uid];
+      return av ? { ...myProfile, avatarUrl: av, coverUrl: av } : myProfile;
+    }
+    const guestAvatar =
+      customAvatarsByUid['guest_profile'] ||
+      imchatAvatarByUid['guest_profile'] ||
+      '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
     return {
       uid: 'guest_profile',
-      handle: '@guest_creator',
-      displayName: 'imchat reels Guest',
-      category: 'Creator',
-      bio: 'Sign in with Google to save your uploaded reels, followers, and imchat.im link.',
-      avatarUrl: '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
-      coverUrl: '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
+      handle: '',
+      displayName: guestName || 'Guest',
+      category: 'Guest',
+      bio:
+        guestBio ||
+        'Identified by name on imchat reels. Tap the camera icon to upload your own profile photo.',
+      avatarUrl: guestAvatar,
+      coverUrl: guestAvatar,
       followersCount: 0,
       followingCount: followedIds.size,
       likesCount: likedIds.size,
     };
-  }, [viewedCreatorId, allCreators, myProfile, followedIds.size, likedIds.size]);
+  }, [
+    viewedCreatorId,
+    allCreators,
+    myProfile,
+    customAvatarsByUid,
+    imchatAvatarByUid,
+    guestName,
+    guestBio,
+    followedIds.size,
+    likedIds.size,
+  ]);
 
   const isViewingOwnProfile =
-    !viewedCreatorId || (Boolean(user) && viewedCreatorId === user?.uid);
+    !viewedCreatorId || (Boolean(authenticatedUid) && viewedCreatorId === authenticatedUid);
+
+  // When viewing a creator profile, fetch their latest imchat avatar & media videos
+  useEffect(() => {
+    if (activeTab !== 'profile') return;
+    if (!activeProfileCreator.uid || activeProfileCreator.uid === 'guest_profile') return;
+    void syncProfileMediaFromImchat(
+      activeProfileCreator.uid,
+      activeProfileCreator.handle,
+      activeProfileCreator.displayName,
+      activeProfileCreator.avatarUrl
+    );
+  }, [
+    activeTab,
+    activeProfileCreator.uid,
+    activeProfileCreator.handle,
+    activeProfileCreator.displayName,
+    activeProfileCreator.avatarUrl,
+    syncProfileMediaFromImchat,
+  ]);
 
   const profileVideos = useMemo(
     () =>
       allVideos.filter((v) =>
-        isViewingOwnProfile && !user
+        isViewingOwnProfile && !authenticatedUid
           ? v.authorId === 'creator_jenny_wilson'
           : v.authorId === activeProfileCreator.uid
       ),
-    [allVideos, activeProfileCreator.uid, isViewingOwnProfile, user]
+    [allVideos, activeProfileCreator.uid, isViewingOwnProfile, authenticatedUid]
   );
 
   const profileLikedVideos = useMemo(
@@ -910,7 +1461,14 @@ export default function App() {
                   key={id}
                   type="button"
                   onClick={() => {
-                    if (id === 'profile') setViewedCreatorId(null);
+                    if (id === 'profile') {
+                      setViewedCreatorId(null);
+                      if (!isAuthenticated && !guestName) {
+                        setForceGuestPrompt(true);
+                        setShowAuthModal(true);
+                        return;
+                      }
+                    }
                     setActiveTab(id);
                   }}
                   className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-semibold transition-colors whitespace-nowrap ${
@@ -941,6 +1499,21 @@ export default function App() {
               <Radio className="w-5 h-5 shrink-0 text-[#E040FB]" />
               <span>Live Stages</span>
             </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'admin'
+                    ? 'bg-[#9B1FE8]/18 text-white border border-[#9B1FE8]/40'
+                    : 'text-white/65 hover:text-white hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <ShieldAlert className="w-5 h-5 shrink-0 text-[#D946EF]" />
+                <span>Media Admin</span>
+              </button>
+            )}
           </nav>
         </div>
 
@@ -984,39 +1557,66 @@ export default function App() {
             </p>
           </button>
 
-          {user ? (
-            <button
-              type="button"
-              onClick={() => {
-                setViewedCreatorId(null);
-                setActiveTab('profile');
-              }}
-              className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 transition-colors text-left"
-            >
-              <MediaThumb
-                src={
-                  myProfile?.avatarUrl ||
-                  '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
-                }
-                alt={myProfile?.displayName || 'Profile'}
-                className="w-10 h-10 rounded-full object-cover shrink-0"
-              />
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-white truncate">
-                  {myProfile?.displayName || user.displayName}
-                </p>
-                <p className="text-[11px] text-white/55 truncate">
-                  {myProfile?.handle || '@creator'}
-                </p>
-              </div>
-            </button>
+          {isAuthenticated || isGuestSession ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewedCreatorId(null);
+                  setActiveTab('profile');
+                }}
+                className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 transition-colors text-left"
+              >
+                <MediaThumb
+                  src={
+                    (isGuestSession
+                      ? customAvatarsByUid['guest_profile']
+                      : myProfile?.avatarUrl) ||
+                    '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
+                  }
+                  alt={
+                    (isGuestSession ? guestName : myProfile?.displayName) || 'Profile'
+                  }
+                  className="w-10 h-10 rounded-full object-cover shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">
+                    {isGuestSession
+                      ? guestName
+                      : myProfile?.displayName ||
+                        user?.displayName ||
+                        imchatSession?.user.displayName}
+                  </p>
+                  <p className="text-[11px] text-white/55 truncate">
+                    {isGuestSession
+                      ? 'Guest · Identified by name'
+                      : myProfile?.handle || imchatSession?.user.username || '@creator'}
+                  </p>
+                </div>
+              </button>
+              {isGuestSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForceGuestPrompt(false);
+                    setShowAuthModal(true);
+                  }}
+                  className="w-full py-2 rounded-full bg-white/8 hover:bg-white/14 text-xs font-semibold text-white/85 transition-colors"
+                >
+                  Log in / Sign up
+                </button>
+              )}
+            </div>
           ) : (
             <button
               type="button"
-              onClick={() => setShowAuthModal(true)}
+              onClick={() => {
+                setForceGuestPrompt(false);
+                setShowAuthModal(true);
+              }}
               className="w-full py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold transition-colors"
             >
-              Get started
+              Log in / Sign up
             </button>
           )}
         </div>
@@ -1056,11 +1656,37 @@ export default function App() {
                 </button>
               ))}
             </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                aria-label="Open Media Admin Panel"
+                className="px-2.5 py-1.5 rounded-full bg-black/50 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white flex items-center gap-1 shrink-0 lg:hidden"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 text-[#D946EF]" />
+                <span>Admin</span>
+              </button>
+            )}
           </header>
         ) : (
           <header className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#09090D]/90 backdrop-blur-md border-b border-white/10 lg:hidden">
             <span className="font-display text-base font-bold text-white">imchat reels</span>
             <div className="flex items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('admin')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 ${
+                    activeTab === 'admin'
+                      ? 'bg-[#9B1FE8] text-white'
+                      : 'bg-white/10 text-white'
+                  }`}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5 text-[#E040FB]" />
+                  <span>Admin</span>
+                </button>
+              )}
               <a
                 href={buildImchatMessageUrl({
                   baseUrl: weedchatConfig.weedchatAppUrl,
@@ -1074,10 +1700,13 @@ export default function App() {
                 <MessageSquareText className="w-3.5 h-3.5 text-[#D946EF]" />
                 <span>Message</span>
               </a>
-              {!user && (
+              {!isAuthenticated && (
                 <button
                   type="button"
-                  onClick={() => setShowAuthModal(true)}
+                  onClick={() => {
+                    setForceGuestPrompt(false);
+                    setShowAuthModal(true);
+                  }}
                   className="px-3.5 py-1.5 rounded-full bg-[#9B1FE8] text-xs font-semibold text-white"
                 >
                   Sign in
@@ -1288,7 +1917,11 @@ export default function App() {
                           {creator.displayName}
                         </p>
                         <p className="text-xs text-white/60 truncate tabular-nums">
-                          {creator.handle} <span aria-hidden="true">·</span>{' '}
+                          {creator.handle ? (
+                            <>
+                              {creator.handle} <span aria-hidden="true">·</span>{' '}
+                            </>
+                          ) : null}
                           {formatCompactCount(creator.followersCount)} Followers
                         </p>
                       </div>
@@ -1405,8 +2038,8 @@ export default function App() {
         {/* Screen 5: Create Studio */}
         {activeTab === 'create' && (
           <CreateStudio
-            userId={user?.uid || null}
-            isSignedIn={Boolean(user)}
+            userId={authenticatedUid}
+            isSignedIn={isAuthenticated}
             onRequireAuth={() => setShowAuthModal(true)}
             onPublish={handlePublishReel}
             onCancel={() => setActiveTab('home')}
@@ -1418,7 +2051,9 @@ export default function App() {
           <ProfileView
             creator={activeProfileCreator}
             isOwnProfile={isViewingOwnProfile}
-            isSignedIn={Boolean(user)}
+            isSignedIn={isAuthenticated}
+            isGuest={!viewedCreatorId && isGuestSession}
+            canUploadAvatar={true}
             isFollowing={followedIds.has(activeProfileCreator.uid)}
             imchatBaseUrl={weedchatConfig.weedchatAppUrl}
             videos={profileVideos}
@@ -1428,8 +2063,49 @@ export default function App() {
             onToggleFollow={handleToggleFollow}
             onSelectVideo={(vid) => handleJumpToVideo(vid.id)}
             onSaveProfile={handleSaveProfile}
-            onSignInClick={() => setShowAuthModal(true)}
+            onUploadAvatar={handleUploadAvatar}
+            onSyncImchatMedia={() =>
+              syncProfileMediaFromImchat(
+                activeProfileCreator.uid,
+                activeProfileCreator.handle,
+                activeProfileCreator.displayName,
+                activeProfileCreator.avatarUrl
+              )
+            }
+            onSignInClick={() => {
+              setForceGuestPrompt(false);
+              setShowAuthModal(true);
+            }}
             onSignOutClick={handleSignOut}
+          />
+        )}
+
+        {/* Screen 7: Media Admin Panel */}
+        {activeTab === 'admin' && isAdmin && (
+          <AdminPanel
+            currentUser={user}
+            reels={allVideos}
+            creators={allCreators}
+            onReelDeleted={(reelId, mediaUrl) => {
+              setUserVideos((prev) => prev.filter((v) => v.id !== reelId));
+              setImchatSyncedVideos((prev) =>
+                prev.filter((v) => v.id !== reelId && (!mediaUrl || v.mediaUrl !== mediaUrl))
+              );
+            }}
+            onProfileUploaded={(created) => {
+              setUserCreators((prev) => {
+                const rest = prev.filter((c) => c.uid !== created.uid);
+                return [created, ...rest];
+              });
+              setImchatAvatarByUid((prev) => ({
+                ...prev,
+                [created.uid]: created.avatarUrl,
+              }));
+            }}
+            onReelCreated={(video) => {
+              setUserVideos((prev) => [video, ...prev]);
+            }}
+            onToast={showToast}
           />
         )}
       </main>
@@ -1472,8 +2148,13 @@ export default function App() {
               pendingShareVideo={pendingShareVideo}
               onClearPendingShare={() => setPendingShareVideo(null)}
               onJumpToVideo={handleJumpToVideo}
-              currentUserHandle={myProfile?.handle || '@creator'}
-              currentUserName={myProfile?.displayName || user?.displayName || 'Creator'}
+              currentUserHandle={isGuestSession ? '' : myProfile?.handle || '@creator'}
+              currentUserName={
+                isGuestSession
+                  ? guestName
+                  : myProfile?.displayName || user?.displayName || 'Creator'
+              }
+              isGuest={isGuestSession}
               onRecordShare={handleRecordWeedchatShare}
             />
           ) : (
@@ -1492,7 +2173,11 @@ export default function App() {
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-semibold text-white">
                           {c.authorName}{' '}
-                          <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                          {c.authorHandle ? (
+                            <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                          ) : (
+                            <span className="text-white/45 font-normal">· Guest</span>
+                          )}
                         </span>
                         <span className="text-[11px] text-white/45">{c.createdAtLabel}</span>
                       </div>
@@ -1592,6 +2277,11 @@ export default function App() {
           type="button"
           onClick={() => {
             setViewedCreatorId(null);
+            if (!isAuthenticated && !guestName) {
+              setForceGuestPrompt(true);
+              setShowAuthModal(true);
+              return;
+            }
             setActiveTab('profile');
           }}
           className={`min-h-[44px] flex flex-col items-center justify-center gap-1 ${
@@ -1647,8 +2337,13 @@ export default function App() {
                   pendingShareVideo={pendingShareVideo}
                   onClearPendingShare={() => setPendingShareVideo(null)}
                   onJumpToVideo={handleJumpToVideo}
-                  currentUserHandle={myProfile?.handle || '@creator'}
-                  currentUserName={myProfile?.displayName || user?.displayName || 'Creator'}
+                  currentUserHandle={isGuestSession ? '' : myProfile?.handle || '@creator'}
+                  currentUserName={
+                    isGuestSession
+                      ? guestName
+                      : myProfile?.displayName || user?.displayName || 'Creator'
+                  }
+                  isGuest={isGuestSession}
                   onRecordShare={handleRecordWeedchatShare}
                 />
               ) : (
@@ -1662,7 +2357,11 @@ export default function App() {
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-semibold text-white">
                             {c.authorName}{' '}
-                            <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                            {c.authorHandle ? (
+                              <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                            ) : (
+                              <span className="text-white/45 font-normal">· Guest</span>
+                            )}
                           </span>
                           <span className="text-[11px] text-white/45">{c.createdAtLabel}</span>
                         </div>
@@ -1694,11 +2393,30 @@ export default function App() {
         </div>
       )}
 
-      {/* Get Started / Google Sign-In Modal */}
+      {/* Embedded imchat Login & Sign-Up Modal */}
       {showAuthModal && (
         <GetStartedModal
           onSignInWithGoogle={handleSignInWithGoogle}
-          onContinueGuest={() => setShowAuthModal(false)}
+          onImchatAuthSuccess={handleImchatAuthSuccess}
+          onContinueGuest={(enteredName) => {
+            const cleaned = sanitizeGuestName(enteredName);
+            if (!cleaned) return;
+            setGuestName(cleaned);
+            try {
+              localStorage.setItem('imchat_reels_guest_name', cleaned);
+            } catch {
+              // ignore storage errors
+            }
+            setForceGuestPrompt(false);
+            setGuestDismissed(true);
+            setShowAuthModal(false);
+            showToast(`Welcome, ${cleaned}`);
+          }}
+          onCloseAfterSignup={() => {
+            setShowAuthModal(false);
+          }}
+          initialGuestName={guestName}
+          forceGuestNamePrompt={forceGuestPrompt}
           isSigningIn={isSigningIn}
           errorMessage={authError}
         />

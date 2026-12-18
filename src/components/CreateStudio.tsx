@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   ImagePlus,
+  Link2,
   Music2,
   Send,
   Sparkles,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { collection, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { executeRecaptcha } from '../lib/recaptcha';
 import { uploadReelAssets } from '../lib/reelStorage';
 import { MediaThumb } from './MediaThumb';
 
@@ -97,6 +99,8 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
   const [soundTitle, setSoundTitle] = useState('Original Sound · imchat reels');
+  const [importUrl, setImportUrl] = useState('');
+  const [importingUrl, setImportingUrl] = useState(false);
   const [shareToWeedchat, setShareToWeedchat] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -184,6 +188,64 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
     await uploadBlobToStorage(file, file.type || 'video/mp4');
     if (!title.trim()) {
       setTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 60));
+    }
+  };
+
+  const handleImportFromUrl = async () => {
+    const trimmed = importUrl.trim();
+    if (!trimmed) {
+      setStatusError('Paste a video URL from www.imchat.im, AI Studio, or a direct MP4/WebM link.');
+      return;
+    }
+    stopCamera();
+    setImportingUrl(true);
+    setStatusError(null);
+    try {
+      const recaptchaToken = await executeRecaptcha('import_reel_url');
+      const res = await fetch('/api/reels/import-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(recaptchaToken ? { 'X-Recaptcha-Token': recaptchaToken } : {}),
+        },
+        body: JSON.stringify({ url: trimmed, title: title.trim() }),
+      });
+      const data = (await res.json()) as {
+        url?: string;
+        mediaType?: 'video' | 'photo';
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || 'Could not import video from that URL.');
+      }
+
+      if (userId && data.url.startsWith('/api/uploads/')) {
+        const fetched = await fetch(data.url);
+        if (fetched.ok) {
+          const blob = await fetched.blob();
+          await uploadBlobToStorage(
+            blob,
+            blob.type || (data.mediaType === 'video' ? 'video/mp4' : 'image/jpeg')
+          );
+          if (!title.trim()) {
+            setTitle('Imported from imchat');
+          }
+          setImportUrl('');
+          return;
+        }
+      }
+
+      setPreviewUrl(data.url);
+      setThumbnailUrl(data.url);
+      setPreviewType(data.mediaType || 'video');
+      if (!title.trim()) {
+        setTitle('Imported from imchat');
+      }
+      setImportUrl('');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed to import video URL.');
+    } finally {
+      setImportingUrl(false);
     }
   };
 
@@ -491,7 +553,38 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         <div className="space-y-1">
           <h2 className="font-display text-xl font-bold text-white">Publish Short Video</h2>
           <p className="text-sm text-white/60">
-            Upload a real clip, snap from your camera, or customize a template reel.
+            Upload a clip, snap from your camera, or import a video URL from www.imchat.im or your connected AI Studio app.
+          </p>
+        </div>
+
+        {/* Import Video from URL (www.imchat.im / AI Studio / Direct Video) */}
+        <div className="space-y-1.5 rounded-2xl bg-[#0D0D12] border border-white/10 p-3.5">
+          <label htmlFor="reel-import-url" className="block text-xs font-semibold text-white/85">
+            Upload from URL (imchat.im / AI Studio / MP4)
+          </label>
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Link2 className="w-4 h-4 text-[#B656F5] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="reel-import-url"
+                type="url"
+                value={importUrl}
+                onChange={(e) => setImportUrl(e.target.value)}
+                placeholder="https://www.imchat.im/... or https://.../video.mp4"
+                className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#14141B] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={importingUrl || uploading}
+              onClick={() => void handleImportFromUrl()}
+              className="px-4 py-2.5 rounded-xl bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold whitespace-nowrap disabled:opacity-60 transition-colors"
+            >
+              {importingUrl ? 'Importing...' : 'Import'}
+            </button>
+          </div>
+          <p className="text-[11px] text-white/45">
+            Accepts video links from www.imchat.im, aistudio.google.com/apps/40ba1d3f-3721-4e80-82b0-a0232b762e35, and direct video files.
           </p>
         </div>
 

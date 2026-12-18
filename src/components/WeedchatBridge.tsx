@@ -9,7 +9,11 @@ import {
   Settings2,
 } from 'lucide-react';
 import { VideoItem } from '../data/showcase';
-import { buildImchatMessageUrl } from '../lib/imchat';
+import {
+  DEFAULT_IMCHAT_URL,
+  IMCHAT_AISTUDIO_URL,
+  buildImchatMessageUrl,
+} from '../lib/imchat';
 
 export interface WeedchatConfig {
   weedchatAppUrl: string;
@@ -43,6 +47,7 @@ interface WeedchatBridgeProps {
   onJumpToVideo: (videoId: string) => void;
   currentUserHandle: string;
   currentUserName: string;
+  isGuest?: boolean;
   onRecordShare: (video: VideoItem, message: string, deliveryStatus: 'relayed' | 'queued' | 'deep_link') => Promise<void>;
 }
 
@@ -55,12 +60,13 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
   onJumpToVideo,
   currentUserHandle,
   currentUserName,
+  isGuest = false,
   onRecordShare,
 }) => {
   const [showSettings, setShowSettings] = useState(!config.weedchatAppUrl);
   const [draftUrl, setDraftUrl] = useState(config.weedchatAppUrl);
   const [draftChannel, setDraftChannel] = useState(config.weedchatChannel || '#general');
-  const [draftHandle, setDraftHandle] = useState(config.weedchatHandle || currentUserHandle);
+  const [draftHandle, setDraftHandle] = useState(isGuest ? '' : config.weedchatHandle || currentUserHandle);
   const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingConnection, setTestingConnection] = useState(false);
 
@@ -72,8 +78,8 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
   useEffect(() => {
     setDraftUrl(config.weedchatAppUrl);
     setDraftChannel(config.weedchatChannel || '#general');
-    setDraftHandle(config.weedchatHandle || currentUserHandle);
-  }, [config, currentUserHandle]);
+    setDraftHandle(isGuest ? '' : config.weedchatHandle || currentUserHandle);
+  }, [config, currentUserHandle, isGuest]);
 
   const loadMessages = async () => {
     try {
@@ -96,7 +102,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
     const nextConfig: WeedchatConfig = {
       weedchatAppUrl: cleanedUrl,
       weedchatChannel: draftChannel.trim() || '#general',
-      weedchatHandle: draftHandle.trim() || currentUserHandle,
+      weedchatHandle: isGuest ? '' : draftHandle.trim() || currentUserHandle,
       autoShareToWeedchat: config.autoShareToWeedchat,
     };
 
@@ -147,7 +153,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
         body: JSON.stringify({
           targetUrl: config.weedchatAppUrl,
           channel: config.weedchatChannel || '#general',
-          senderHandle: config.weedchatHandle || currentUserHandle,
+          senderHandle: isGuest ? '' : config.weedchatHandle || currentUserHandle,
           senderName: currentUserName,
           text: cleanText || `Check out "${attachVideo?.title}" by ${attachVideo?.authorHandle}`,
           videoCard: attachVideo
@@ -262,9 +268,9 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
           onSubmit={handleTestAndSave}
           className="p-4 border-b border-white/10 bg-[#0F0F15] space-y-3"
         >
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label htmlFor="wc-url" className="block text-xs font-medium text-white/75">
-              imchat.im / App URL
+              imchat.im / Partner App URL
             </label>
             <div className="relative">
               <Link2 className="w-3.5 h-3.5 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -273,9 +279,25 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
                 type="url"
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
-                placeholder="https://imchat.im"
+                placeholder="https://www.imchat.im"
                 className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#181822] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+              <button
+                type="button"
+                onClick={() => setDraftUrl(DEFAULT_IMCHAT_URL)}
+                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] text-white/80"
+              >
+                www.imchat.im
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftUrl(IMCHAT_AISTUDIO_URL)}
+                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] text-white/80"
+              >
+                imchat AI Studio App
+              </button>
             </div>
           </div>
 
@@ -295,15 +317,20 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
             </div>
             <div>
               <label htmlFor="wc-handle" className="block text-[11px] text-white/60 mb-1">
-                Your Chat Handle
+                {isGuest ? 'Guest Identity (By Name)' : 'Your Chat Handle'}
               </label>
               <input
                 id="wc-handle"
                 type="text"
-                value={draftHandle}
-                onChange={(e) => setDraftHandle(e.target.value)}
-                placeholder="@creator"
-                className="w-full px-3 py-2 rounded-xl bg-[#181822] border border-white/10 text-xs text-white focus:outline-none focus:border-[#9B1FE8]"
+                value={isGuest ? currentUserName : draftHandle}
+                onChange={(e) => {
+                  if (!isGuest) setDraftHandle(e.target.value);
+                }}
+                readOnly={isGuest}
+                placeholder={isGuest ? 'Your Name' : '@creator'}
+                className={`w-full px-3 py-2 rounded-xl bg-[#181822] border border-white/10 text-xs focus:outline-none focus:border-[#9B1FE8] ${
+                  isGuest ? 'text-white/65 cursor-not-allowed' : 'text-white'
+                }`}
               />
             </div>
           </div>
@@ -376,7 +403,11 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-white truncate">
                 {msg.senderName}{' '}
-                <span className="text-white/50 font-normal">{msg.senderHandle}</span>
+                {msg.senderHandle ? (
+                  <span className="text-white/50 font-normal">{msg.senderHandle}</span>
+                ) : (
+                  <span className="text-white/40 font-normal text-[11px]">· Guest</span>
+                )}
               </span>
               <span className="text-[11px] text-white/45 shrink-0">{msg.channel}</span>
             </div>

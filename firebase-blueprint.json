@@ -17,6 +17,12 @@
           "maxLength": 40,
           "pattern": "^@[a-zA-Z0-9_\\.]+$"
         },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\.]+$"
+        },
         "displayName": {
           "type": "string",
           "minLength": 1,
@@ -61,6 +67,7 @@
       "required": [
         "uid",
         "username",
+        "usernameLower",
         "displayName",
         "profileImage",
         "bio",
@@ -71,6 +78,102 @@
         "likesCount",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Unique lowercase username reservation mapped at usernames/{usernameLower}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^@[a-zA-Z0-9_\\.]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Admin role assignment stored at admins/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "MalwareScanReport": {
+      "title": "MalwareScanReport",
+      "description": "Audit log of admin malware scans and removals stored at malware_scans/{scanId}.",
+      "type": "object",
+      "properties": {
+        "scanId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scannedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "totalChecked": {
+          "type": "integer"
+        },
+        "threatsFound": {
+          "type": "integer"
+        },
+        "removedCount": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scanId",
+        "scannedBy",
+        "totalChecked",
+        "threatsFound",
+        "removedCount",
+        "summary",
+        "createdAt"
       ]
     },
     "PrivateUserSettings": {
@@ -127,6 +230,12 @@
       "description": "Short video or story reel stored at reels/{REEL_ID} referencing Firebase Storage media.",
       "type": "object",
       "properties": {
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "userId": {
           "type": "string",
           "minLength": 1,
@@ -137,6 +246,12 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 40
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_\\.]+$"
         },
         "authorName": {
           "type": "string",
@@ -214,8 +329,10 @@
         }
       },
       "required": [
+        "reelId",
         "userId",
         "username",
+        "usernameLower",
         "authorName",
         "authorAvatar",
         "title",
@@ -437,6 +554,18 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Public non-PII user profiles keyed by USER_UID."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Unique lowercase username reservation enforcing atomic getAfter binding with users/{userId}."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified platform administrator accounts."
+    },
+    "/malware_scans/{scanId}": {
+      "schema": { "$ref": "#/entities/MalwareScanReport" },
+      "description": "Admin malware scan and threat removal audit reports."
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PrivateUserSettings" },

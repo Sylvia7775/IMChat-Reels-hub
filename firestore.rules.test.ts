@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 
 /**
  * Phase 0: Dirty Dozen Security Test Specification
- * Verifies adversarial payloads violate the users/{USER_UID} & reels/{REEL_ID} rules invariants.
+ * Verifies adversarial payloads violate the users/{USER_UID}, usernames/{username},
+ * reels/{REEL_ID}, admins/{uid}, and malware_scans/{scanId} rules invariants.
  */
 interface TestCase {
   name: string;
@@ -22,6 +23,7 @@ export const dirtyDozenTests: TestCase[] = [
     payload: {
       uid: 'user_1',
       username: '@bob',
+      usernameLower: 'bob',
       displayName: 'Bob',
       profileImage: '',
       bio: '',
@@ -46,8 +48,8 @@ export const dirtyDozenTests: TestCase[] = [
     collection: 'reels/reel_1',
     operation: 'create',
     expected: 'PERMISSION_DENIED',
-    payload: { userId: 'victim_uid' },
-    reason: 'incoming().userId == request.auth.uid blocks spoofing.',
+    payload: { reelId: 'reel_1', userId: 'victim_uid' },
+    reason: 'incoming().userId == request.auth.uid blocks spoofing for non-admins.',
   },
   {
     name: '4. Timestamp Forgery',
@@ -65,11 +67,11 @@ export const dirtyDozenTests: TestCase[] = [
     reason: 'isValidId(reelId) enforces ^[a-zA-Z0-9_\\-]+$ and <= 128 chars.',
   },
   {
-    name: '6. Unverified Email Write',
-    collection: 'reels/reel_2',
+    name: '6. Unverified Email Write & Admin Escalation Spoof',
+    collection: 'admins/attacker_uid',
     operation: 'create',
     expected: 'PERMISSION_DENIED',
-    reason: 'isVerifiedUser() requires request.auth.token.email_verified == true.',
+    reason: 'isAdmin() requires email_verified == true and verified admin membership.',
   },
   {
     name: '7. Orphan Comment Creation',
@@ -79,11 +81,12 @@ export const dirtyDozenTests: TestCase[] = [
     reason: 'Master Gate exists(/reels/$(reelId)) blocks orphaned comments.',
   },
   {
-    name: '8. Comment Hijack Update',
-    collection: 'reels/reel_1/comments/c1',
-    operation: 'update',
+    name: '8. Username Mutability / Orphan Username Reservation',
+    collection: 'usernames/stolen_handle',
+    operation: 'create',
     expected: 'PERMISSION_DENIED',
-    reason: 'allow update: if false prevents mutating posted comments.',
+    payload: { uid: 'victim_uid', username: '@stolen_handle' },
+    reason: 'getAfter(/users/$(request.auth.uid)).data.usernameLower == username and uid == request.auth.uid enforce atomic pairing.',
   },
   {
     name: '9. Follow Impersonation',
@@ -98,7 +101,7 @@ export const dirtyDozenTests: TestCase[] = [
     collection: 'reels',
     operation: 'list',
     expected: 'PERMISSION_DENIED',
-    reason: 'visibility == public || userId == request.auth.uid blocks reading others private reels.',
+    reason: 'visibility == public || userId == request.auth.uid || isAdmin() blocks non-admin scraping of private reels.',
   },
   {
     name: '11. Value Poisoning on Profile Update',
@@ -106,7 +109,7 @@ export const dirtyDozenTests: TestCase[] = [
     operation: 'update',
     expected: 'PERMISSION_DENIED',
     payload: { displayName: 'x'.repeat(500) },
-    reason: 'isValidUserProfile(incoming()) enforces displayName.size() <= 60.',
+    reason: 'isValidUserProfile(incoming(), userId) enforces displayName.size() <= 60 and immutable username.',
   },
   {
     name: '12. Invalid Visibility Enum on Reel',
