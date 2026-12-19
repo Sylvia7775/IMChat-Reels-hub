@@ -1,4 +1,4 @@
-export const RECAPTCHA_SITE_KEY = '6LcVbEouAAAAAEemx8BoZNOUThNEoU0q7xk1pa5F';
+export const RECAPTCHA_SITE_KEY = '6Le2oksuAAAAAHW_RoEFnmNUVGj6xy0s2k65wZAG';
 
 interface GrecaptchaEnterprise {
   ready: (cb: () => void) => void;

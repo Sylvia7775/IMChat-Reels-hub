@@ -3,23 +3,33 @@ import { User } from 'firebase/auth';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronRight,
   FileWarning,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sun,
   Trash2,
   Upload,
   UserPlus,
   Video,
 } from 'lucide-react';
 import { CreatorItem, VideoItem } from '../data/showcase';
+import { apiUrl, parseJsonResponse } from '../lib/api';
+import {
+  APPEARANCE_COLORS,
+  AppearanceColorId,
+  getAppearanceColor,
+} from '../lib/appearance';
 import { db } from '../lib/firebase';
 import { uploadReelAssets } from '../lib/reelStorage';
 import {
   adminUploadReelForUser,
   adminUpsertUserProfile,
   deleteReelDocument,
+  isAdminUser,
   logMalwareScanReport,
 } from '../lib/userService';
 import { MediaThumb } from './MediaThumb';
@@ -58,6 +68,10 @@ interface AdminPanelProps {
   currentUser: User | null;
   reels: VideoItem[];
   creators: CreatorItem[];
+  appearanceColor: AppearanceColorId;
+  onChangeAppearanceColor: (next: AppearanceColorId) => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onReelDeleted: (reelId: string, mediaUrl?: string) => void;
   onProfileUploaded: (creator: CreatorItem) => void;
   onReelCreated: (video: VideoItem) => void;
@@ -68,15 +82,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   currentUser,
   reels,
   creators,
+  appearanceColor,
+  onChangeAppearanceColor,
+  theme = 'dark',
+  onToggleTheme,
   onReelDeleted,
   onProfileUploaded,
   onReelCreated,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<'videos' | 'profiles' | 'malware'>('videos');
+  const [subTab, setSubTab] = useState<
+    'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware'
+  >('videos');
   const [serverUploads, setServerUploads] = useState<AdminUploadEntry[]>([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Dedicated "Upload Video on Behalf of Content Creator" state
+  const [behalfCreatorId, setBehalfCreatorId] = useState<string>(() => creators[0]?.uid || '');
+  const [behalfVideoUrl, setBehalfVideoUrl] = useState('');
+  const [behalfThumbUrl, setBehalfThumbUrl] = useState('');
+  const [behalfTitle, setBehalfTitle] = useState('');
+  const [behalfCaption, setBehalfCaption] = useState('');
+  const [behalfSound, setBehalfSound] = useState('imchat Audio');
+  const [behalfVisibility, setBehalfVisibility] = useState<'public' | 'followers' | 'private'>(
+    'public'
+  );
+  const [behalfMediaType, setBehalfMediaType] = useState<'video' | 'photo'>('video');
+  const [behalfUploading, setBehalfUploading] = useState(false);
+  const [behalfPublishing, setBehalfPublishing] = useState(false);
+  const [behalfStatusMsg, setBehalfStatusMsg] = useState<string | null>(null);
 
   // Profile upload form state
   const [targetUid, setTargetUid] = useState('');
@@ -123,9 +158,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setLoadingUploads(true);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/media', { headers });
+      const res = await fetch(apiUrl('/api/admin/media'), { headers });
       if (res.ok) {
-        const data = (await res.json()) as { uploads?: AdminUploadEntry[] };
+        const data = await parseJsonResponse<{ uploads?: AdminUploadEntry[] }>(res);
         setServerUploads(Array.isArray(data.uploads) ? data.uploads : []);
       }
 
@@ -155,17 +190,154 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     void loadAdminData();
   }, [loadAdminData]);
 
+  useEffect(() => {
+    if (!behalfCreatorId && creators.length > 0) {
+      setBehalfCreatorId(creators[0].uid);
+    }
+  }, [behalfCreatorId, creators]);
+
+  const handleBehalfMediaFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBehalfUploading(true);
+    setBehalfStatusMsg(null);
+    try {
+      const isPhoto = file.type.startsWith('image/');
+      const uploaded = await uploadReelAssets({
+        uid: behalfCreatorId || currentUser?.uid || null,
+        reelId: `admin_${Date.now()}`,
+        mediaBlob: file,
+        mimeType: file.type || (isPhoto ? 'image/jpeg' : 'video/mp4'),
+      });
+      setBehalfVideoUrl(uploaded.videoUrl);
+      if (uploaded.thumbnailUrl) setBehalfThumbUrl(uploaded.thumbnailUrl);
+      setBehalfMediaType(isPhoto ? 'photo' : 'video');
+      if (!behalfTitle.trim()) {
+        setBehalfTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 80));
+      }
+      onToast(`${isPhoto ? 'Photo' : 'Video'} uploaded cleanly`);
+      void loadAdminData();
+    } catch (err) {
+      setBehalfStatusMsg(err instanceof Error ? err.message : 'Media upload failed.');
+    } finally {
+      setBehalfUploading(false);
+    }
+  };
+
+  const handlePublishBehalfVideo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetCreator = creators.find((c) => c.uid === behalfCreatorId) || creators[0];
+    if (!targetCreator) {
+      setBehalfStatusMsg('Select a content creator first.');
+      return;
+    }
+    if (!behalfVideoUrl.trim()) {
+      setBehalfStatusMsg('Upload a video/photo file or paste a media URL first.');
+      return;
+    }
+    setBehalfPublishing(true);
+    setBehalfStatusMsg(null);
+    try {
+      const cleanTitle = behalfTitle.trim() || `${targetCreator.displayName} Reel`;
+      const cleanCaption = behalfCaption.trim();
+      const cleanThumb = behalfThumbUrl.trim() || behalfVideoUrl.trim();
+      const mediaType: 'video' | 'photo' =
+        behalfMediaType === 'photo' ||
+        /\.(jpg|jpeg|png|webp)(\?|$)/i.test(behalfVideoUrl.trim())
+          ? 'photo'
+          : 'video';
+
+      const newReelId = await adminUploadReelForUser({
+        targetUserId: targetCreator.uid,
+        username: targetCreator.handle,
+        authorName: targetCreator.displayName,
+        authorAvatar: targetCreator.avatarUrl,
+        title: cleanTitle,
+        caption: cleanCaption,
+        videoUrl: behalfVideoUrl.trim(),
+        thumbnailUrl: cleanThumb,
+        mediaType,
+        visibility: behalfVisibility,
+        soundTitle: behalfSound.trim() || 'imchat Audio',
+      });
+
+      const createdVideo: VideoItem = {
+        id: newReelId,
+        authorId: targetCreator.uid,
+        authorHandle: targetCreator.handle,
+        authorName: targetCreator.displayName,
+        authorAvatar: targetCreator.avatarUrl,
+        title: cleanTitle,
+        caption: cleanCaption,
+        mediaUrl: behalfVideoUrl.trim(),
+        thumbnailUrl: cleanThumb,
+        visibility: behalfVisibility,
+        mediaType,
+        postMode: 'post',
+        soundTitle: behalfSound.trim() || 'imchat Audio',
+        durationLabel: '0:15',
+        effectName: 'Natural',
+        isPublic: behalfVisibility === 'public',
+        likesCount: 0,
+        commentsCount: 0,
+        sharesCount: 0,
+        category: targetCreator.category || 'Creator',
+        isShowcase: false,
+      };
+      onReelCreated(createdVideo);
+
+      await fetch(apiUrl('/api/imchat/sync-media'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: targetCreator.uid,
+          username: targetCreator.handle,
+          displayName: targetCreator.displayName,
+          profileImage: targetCreator.avatarUrl,
+          videos: [
+            {
+              id: newReelId,
+              title: cleanTitle,
+              caption: cleanCaption,
+              videoUrl: behalfVideoUrl.trim(),
+              thumbnailUrl: cleanThumb,
+              mediaType,
+              durationLabel: '0:15',
+              soundTitle: behalfSound.trim() || 'imchat Audio',
+            },
+          ],
+        }),
+      }).catch(() => {});
+
+      setBehalfStatusMsg(
+        `Published "${cleanTitle}" on behalf of ${targetCreator.displayName} (${targetCreator.handle}).`
+      );
+      setBehalfVideoUrl('');
+      setBehalfThumbUrl('');
+      setBehalfTitle('');
+      setBehalfCaption('');
+      onToast(`Published video for ${targetCreator.displayName}`);
+    } catch (err) {
+      setBehalfStatusMsg(
+        err instanceof Error ? err.message : 'Failed to publish video for creator.'
+      );
+    } finally {
+      setBehalfPublishing(false);
+    }
+  };
+
   const handleDeleteReel = async (video: VideoItem) => {
     setBusyId(video.id);
     try {
       await deleteReelDocument(video.id);
       if (video.mediaUrl.startsWith('/api/uploads/')) {
         const headers = await getAuthHeaders();
-        await fetch('/api/admin/remove-infected', {
+        await fetch(apiUrl('/api/admin/remove-infected'), {
           method: 'POST',
           headers,
           body: JSON.stringify({ urls: [video.mediaUrl, video.thumbnailUrl || ''] }),
-        });
+        }).catch(() => {});
       }
       onReelDeleted(video.id, video.mediaUrl);
       setServerUploads((prev) => prev.filter((u) => u.url !== video.mediaUrl));
@@ -181,12 +353,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setBusyId(filename);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/admin/uploads/${encodeURIComponent(filename)}`, {
+      const res = await fetch(apiUrl(`/api/admin/uploads/${encodeURIComponent(filename)}`), {
         method: 'DELETE',
         headers,
       });
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
+        const data = await parseJsonResponse<{ error?: string }>(
+          res,
+          'Admin upload server is not available on this host.'
+        );
         throw new Error(data.error || 'Could not delete uploaded file.');
       }
       setServerUploads((prev) => prev.filter((u) => u.filename !== filename));
@@ -219,7 +394,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         reader.onerror = () => reject(new Error('Could not read avatar file.'));
         reader.readAsDataURL(file);
       });
-      const res = await fetch('/api/uploads', {
+      const res = await fetch(apiUrl('/api/uploads'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -228,9 +403,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           base64,
         }),
       });
-      const data = (await res.json()) as { url?: string; error?: string };
+      const data = await parseJsonResponse<{ url?: string; error?: string }>(
+        res,
+        'Image upload server is not available on this host. Paste an image URL instead.'
+      );
       if (!res.ok || !data.url) throw new Error(data.error || 'Avatar upload failed.');
-      setProfAvatarUrl(data.url);
+      setProfAvatarUrl(data.url.startsWith('/api/') ? apiUrl(data.url) : data.url);
       onToast('Avatar uploaded');
     } catch (err) {
       setProfileStatusMsg(err instanceof Error ? err.message : 'Avatar upload failed.');
@@ -357,7 +535,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
       }
 
-      await fetch('/api/imchat/sync-media', {
+      await fetch(apiUrl('/api/imchat/sync-media'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -394,7 +572,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setScanning(true);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/malware-scan', {
+      const res = await fetch(apiUrl('/api/admin/malware-scan'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -407,7 +585,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           })),
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         summary?: {
           totalChecked: number;
           maliciousCount: number;
@@ -416,7 +594,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         };
         findings?: MalwareScanFinding[];
         error?: string;
-      };
+      }>(
+        res,
+        'The malware scan API is not available on this host. Configure VITE_API_BASE_URL to point to your backend server.'
+      );
       if (!res.ok || !data.summary) {
         throw new Error(data.error || 'Malware scan failed.');
       }
@@ -448,14 +629,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const headers = await getAuthHeaders();
       if (finding.filename || finding.url.startsWith('/api/uploads/')) {
-        await fetch('/api/admin/remove-infected', {
+        await fetch(apiUrl('/api/admin/remove-infected'), {
           method: 'POST',
           headers,
           body: JSON.stringify({
             filenames: finding.filename ? [finding.filename] : [],
             urls: [finding.url],
           }),
-        });
+        }).catch(() => {});
       }
       if (finding.targetType === 'reel') {
         await deleteReelDocument(finding.targetId);
@@ -487,11 +668,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const headers = await getAuthHeaders();
       const filenames = threats.map((t) => t.filename).filter((x): x is string => Boolean(x));
       const urls = threats.map((t) => t.url).filter(Boolean);
-      await fetch('/api/admin/remove-infected', {
+      await fetch(apiUrl('/api/admin/remove-infected'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ filenames, urls }),
-      });
+      }).catch(() => {});
 
       let removed = 0;
       for (const threat of threats) {
@@ -528,20 +709,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  // Strict admin-only access guard: never render Admin Panel for non-admin users
+  if (!isAdminUser(currentUser?.email, currentUser?.emailVerified)) {
+    return null;
+  }
+
   const threatFindings = scanFindings.filter((f) => f.status !== 'clean');
+  const activeColorOption = getAppearanceColor(appearanceColor);
+  const selectedBehalfCreator = creators.find((c) => c.uid === behalfCreatorId) || creators[0];
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 pt-6 pb-24 lg:pb-10 space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-[#14141B] border border-white/10 rounded-3xl p-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 shadow-sm dark:shadow-none">
         <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-[#9B1FE8]/20 border border-[#9B1FE8]/40 text-[#D946EF] flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-[#9B1FE8]/15 dark:bg-[#9B1FE8]/20 border border-[#9B1FE8]/30 dark:border-[#9B1FE8]/40 text-[#9B1FE8] dark:text-[#D946EF] flex items-center justify-center shrink-0">
             <ShieldAlert className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="font-display text-xl font-bold text-white">Media Admin Panel</h1>
-            <p className="text-xs text-white/60">
-              Signed in as {currentUser?.email} · Delete reels, upload user profiles, and scan for malware
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">Media Admin Panel</h1>
+            <p className="text-xs text-slate-600 dark:text-white/60">
+              Admin only · {currentUser?.email}
             </p>
           </div>
         </div>
@@ -550,7 +738,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           onClick={() => void loadAdminData()}
           disabled={loadingUploads}
-          className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-2 self-start sm:self-auto"
+          className="px-4 py-2 rounded-full bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-xs font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2 self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingUploads ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
@@ -558,69 +746,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="grid grid-cols-3 gap-2 bg-[#14141B] border border-white/10 rounded-2xl p-1.5">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-slate-100 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-2xl p-1.5">
         <button
           type="button"
           onClick={() => setSubTab('videos')}
-          className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             subTab === 'videos'
               ? 'bg-[#9B1FE8] text-white'
-              : 'text-white/65 hover:text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <Video className="w-4 h-4" />
-          <span>Videos ({moderatedReels.length + serverUploads.length})</span>
+          <Video className="w-4 h-4 shrink-0" />
+          <span className="truncate">Videos ({moderatedReels.length + serverUploads.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('upload-video')}
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            subTab === 'upload-video'
+              ? 'bg-[#9B1FE8] text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Upload className="w-4 h-4 shrink-0" />
+          <span className="truncate">Upload Video</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('profiles')}
-          className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             subTab === 'profiles'
               ? 'bg-[#9B1FE8] text-white'
-              : 'text-white/65 hover:text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <UserPlus className="w-4 h-4" />
-          <span>Upload Profiles</span>
+          <UserPlus className="w-4 h-4 shrink-0" />
+          <span className="truncate">Profiles</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('appearance')}
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            subTab === 'appearance'
+              ? 'bg-[#9B1FE8] text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Sun className="w-4 h-4 shrink-0" />
+          <span className="truncate">Appearance</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('malware')}
-          className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`col-span-2 sm:col-span-1 py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             subTab === 'malware'
               ? 'bg-[#9B1FE8] text-white'
-              : 'text-white/65 hover:text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <ShieldCheck className="w-4 h-4" />
-          <span>Malware Scan</span>
+          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <span className="truncate">Malware</span>
         </button>
       </div>
 
       {/* Tab 1: Video & Upload Moderation */}
       {subTab === 'videos' && (
         <div className="space-y-6">
-          <section className="bg-[#14141B] border border-white/10 rounded-3xl p-5 space-y-4">
+          <section className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-white">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                 Published Firestore Reels ({moderatedReels.length})
               </h2>
-              <span className="text-xs text-white/50">Click Delete to remove video & media</span>
+              <span className="text-xs text-slate-500 dark:text-white/50">Click Delete to remove video &amp; media</span>
             </div>
 
             {moderatedReels.length === 0 ? (
-              <p className="text-xs text-white/50 py-6 text-center">
+              <p className="text-xs text-slate-500 dark:text-white/50 py-6 text-center">
                 No user-uploaded reels in Firestore yet.
               </p>
             ) : (
-              <div className="divide-y divide-white/8">
+              <div className="divide-y divide-slate-200 dark:divide-white/8">
                 {moderatedReels.map((vid) => (
                   <div
                     key={vid.id}
                     className="py-3.5 flex items-center justify-between gap-4"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-12 h-16 rounded-xl overflow-hidden bg-black shrink-0 border border-white/10">
+                      <div className="w-12 h-16 rounded-xl overflow-hidden bg-black shrink-0 border border-slate-200 dark:border-white/10">
                         <MediaThumb
                           src={vid.thumbnailUrl || vid.mediaUrl}
                           alt={vid.title}
@@ -628,11 +840,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         />
                       </div>
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-white truncate">{vid.title}</p>
-                        <p className="text-xs text-white/60 truncate">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{vid.title}</p>
+                        <p className="text-xs text-slate-600 dark:text-white/60 truncate">
                           {vid.authorHandle} · {vid.visibility || 'public'} · {vid.mediaType}
                         </p>
-                        <p className="text-[11px] text-white/40 truncate max-w-md">
+                        <p className="text-[11px] text-slate-400 dark:text-white/40 truncate max-w-md">
                           {vid.mediaUrl}
                         </p>
                       </div>
@@ -642,7 +854,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="button"
                       disabled={busyId === vid.id}
                       onClick={() => void handleDeleteReel(vid)}
-                      className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                      className="px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-500/15 hover:bg-red-100 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>{busyId === vid.id ? 'Deleting...' : 'Delete Video'}</span>
@@ -653,16 +865,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
           </section>
 
-          <section className="bg-[#14141B] border border-white/10 rounded-3xl p-5 space-y-4">
-            <h2 className="font-display text-base font-bold text-white">
+          <section className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-4">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Server Upload Files ({serverUploads.length})
             </h2>
             {serverUploads.length === 0 ? (
-              <p className="text-xs text-white/50 py-4 text-center">
+              <p className="text-xs text-slate-500 dark:text-white/50 py-4 text-center">
                 No files stored in local server uploads.
               </p>
             ) : (
-              <div className="divide-y divide-white/8">
+              <div className="divide-y divide-slate-200 dark:divide-white/8">
                 {serverUploads.map((file) => (
                   <div
                     key={file.filename}
@@ -670,20 +882,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-white truncate">
+                        <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
                           {file.filename}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
                             file.status === 'clean'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-red-500/20 text-red-300'
+                              ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-red-100 dark:bg-red-500/20 text-red-700 dark:text-red-300'
                           }`}
                         >
                           {file.status}
                         </span>
                       </div>
-                      <p className="text-[11px] text-white/45">
+                      <p className="text-[11px] text-slate-500 dark:text-white/45">
                         {(file.bytes / 1024).toFixed(1)} KB · SHA-256: {file.sha256.slice(0, 14)}...
                       </p>
                     </div>
@@ -691,7 +903,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="button"
                       disabled={busyId === file.filename}
                       onClick={() => void handleDeleteServerFile(file.filename, file.url)}
-                      className="px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                      className="px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-500/15 hover:bg-red-100 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Delete File</span>
@@ -709,20 +921,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleUploadUserProfile}
-            className="lg:col-span-7 bg-[#14141B] border border-white/10 rounded-3xl p-6 space-y-4"
+            className="lg:col-span-7 bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-6 space-y-4"
           >
             <div className="space-y-1">
-              <h2 className="font-display text-lg font-bold text-white">
-                Upload User Profile & Media
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Upload User Profile &amp; Media
               </h2>
-              <p className="text-xs text-white/60">
+              <p className="text-xs text-slate-600 dark:text-white/60">
                 Create or update a creator profile in Firestore (`users` + `usernames`) and optionally attach a reel.
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="adm-uid" className="block text-xs text-white/70 mb-1">
+                <label htmlFor="adm-uid" className="block text-xs text-slate-700 dark:text-white/70 mb-1">
                   Target UID (optional)
                 </label>
                 <input
@@ -731,11 +943,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={targetUid}
                   onChange={(e) => setTargetUid(e.target.value)}
                   placeholder="Auto-generated if blank"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
               </div>
               <div>
-                <label htmlFor="adm-username" className="block text-xs text-white/70 mb-1">
+                <label htmlFor="adm-username" className="block text-xs text-slate-700 dark:text-white/70 mb-1">
                   Username Handle
                 </label>
                 <input
@@ -745,14 +957,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={profUsername}
                   onChange={(e) => setProfUsername(e.target.value)}
                   placeholder="@creator_name"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="adm-name" className="block text-xs text-white/70 mb-1">
+                <label htmlFor="adm-name" className="block text-xs text-slate-700 dark:text-white/70 mb-1">
                   Display Name
                 </label>
                 <input
@@ -762,11 +974,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={profDisplayName}
                   onChange={(e) => setProfDisplayName(e.target.value)}
                   placeholder="Chloe Kelly"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
               </div>
               <div>
-                <label htmlFor="adm-cat" className="block text-xs text-white/70 mb-1">
+                <label htmlFor="adm-cat" className="block text-xs text-slate-700 dark:text-white/70 mb-1">
                   Category
                 </label>
                 <input
@@ -775,13 +987,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={profCategory}
                   onChange={(e) => setProfCategory(e.target.value)}
                   placeholder="Creator / Music"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="adm-avatar" className="block text-xs text-white/70">
+              <label htmlFor="adm-avatar" className="block text-xs text-slate-700 dark:text-white/70">
                 Profile Avatar URL or Upload Image
               </label>
               <div className="flex items-center gap-2">
@@ -791,9 +1003,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={profAvatarUrl}
                   onChange={(e) => setProfAvatarUrl(e.target.value)}
                   placeholder="https://www.imchat.im/avatars/..."
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
-                <label className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                <label className="px-3.5 py-2.5 rounded-xl bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-xs font-semibold text-slate-900 dark:text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
                   <Upload className="w-3.5 h-3.5" />
                   <span>{avatarUploading ? 'Uploading...' : 'Upload'}</span>
                   <input
@@ -807,7 +1019,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div>
-              <label htmlFor="adm-bio" className="block text-xs text-white/70 mb-1">
+              <label htmlFor="adm-bio" className="block text-xs text-slate-700 dark:text-white/70 mb-1">
                 Bio
               </label>
               <textarea
@@ -817,12 +1029,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 value={profBio}
                 onChange={(e) => setProfBio(e.target.value)}
                 placeholder="Creator bio synced from imchat..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
               />
             </div>
 
-            <div className="pt-2 border-t border-white/10 space-y-3">
-              <p className="text-xs font-semibold text-white/85">
+            <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-3">
+              <p className="text-xs font-semibold text-slate-800 dark:text-white/85">
                 Optional: Attach Reel Video to this Profile
               </p>
               <div className="flex items-center gap-2">
@@ -831,9 +1043,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={attachVideoUrl}
                   onChange={(e) => setAttachVideoUrl(e.target.value)}
                   placeholder="https://.../video.mp4 or upload file"
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
-                <label className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                <label className="px-3.5 py-2.5 rounded-xl bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-xs font-semibold text-slate-900 dark:text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
                   <Video className="w-3.5 h-3.5" />
                   <span>{videoUploading ? 'Uploading...' : 'Upload Video'}</span>
                   <input
@@ -851,21 +1063,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     value={attachVideoTitle}
                     onChange={(e) => setAttachVideoTitle(e.target.value)}
                     placeholder="Reel title"
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                    className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                   />
                   <input
                     type="text"
                     value={attachVideoCaption}
                     onChange={(e) => setAttachVideoCaption(e.target.value)}
                     placeholder="Reel caption"
-                    className="w-full px-3.5 py-2 rounded-xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                    className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                   />
                 </div>
               )}
             </div>
 
             {profileStatusMsg && (
-              <p className="text-xs text-[#E9A8FF] bg-[#9B1FE8]/15 border border-[#9B1FE8]/35 rounded-xl px-3.5 py-2">
+              <p className="text-xs text-[#7C3AED] dark:text-[#E9A8FF] bg-[#9B1FE8]/10 dark:bg-[#9B1FE8]/15 border border-[#9B1FE8]/25 dark:border-[#9B1FE8]/35 rounded-xl px-3.5 py-2">
                 {profileStatusMsg}
               </p>
             )}
@@ -879,11 +1091,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </form>
 
-          <div className="lg:col-span-5 bg-[#14141B] border border-white/10 rounded-3xl p-5 space-y-3">
-            <h3 className="font-display text-base font-bold text-white">
+          <div className="lg:col-span-5 bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-3">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Active Creators ({creators.length})
             </h3>
-            <div className="max-h-[460px] overflow-y-auto divide-y divide-white/8 no-scrollbar">
+            <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-200 dark:divide-white/8 no-scrollbar">
               {creators.map((c) => (
                 <button
                   key={c.uid}
@@ -896,16 +1108,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setProfBio(c.bio);
                     setProfAvatarUrl(c.avatarUrl);
                   }}
-                  className="w-full py-2.5 flex items-center gap-3 text-left hover:bg-white/[0.03] px-2 rounded-xl transition-colors"
+                  className="w-full py-2.5 flex items-center gap-3 text-left hover:bg-slate-200/50 dark:hover:bg-white/[0.03] px-2 rounded-xl transition-colors"
                 >
                   <MediaThumb
                     src={c.avatarUrl}
                     alt={c.displayName}
-                    className="w-10 h-10 rounded-full object-cover shrink-0 border border-white/15"
+                    className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-white/15"
                   />
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-white truncate">{c.displayName}</p>
-                    <p className="text-[11px] text-white/55 truncate">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{c.displayName}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-white/55 truncate">
                       {c.handle} · {c.uid}
                     </p>
                   </div>
@@ -919,12 +1131,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* Tab 3: Malware Scan & Removal */}
       {subTab === 'malware' && (
         <div className="space-y-5">
-          <div className="bg-[#14141B] border border-white/10 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="space-y-1">
-              <h2 className="font-display text-lg font-bold text-white">
-                Media Malware Scanner & Removal
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Media Malware Scanner &amp; Removal
               </h2>
-              <p className="text-xs text-white/60">
+              <p className="text-xs text-slate-600 dark:text-white/60">
                 Scans uploaded server media and reel URLs for executable headers (PE/ELF/Mach-O/APK), EICAR signatures, embedded scripts, and unsafe URIs.
               </p>
             </div>
@@ -958,27 +1170,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {scanSummary && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-[#14141B] border border-white/10 rounded-2xl p-4">
-                <p className="text-xs text-white/55">Total Scanned</p>
-                <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
+              <div className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-2xl p-4">
+                <p className="text-xs text-slate-500 dark:text-white/55">Total Scanned</p>
+                <p className="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">
                   {scanSummary.totalChecked}
                 </p>
               </div>
-              <div className="bg-[#14141B] border border-emerald-500/25 rounded-2xl p-4">
-                <p className="text-xs text-emerald-300/80">Clean</p>
-                <p className="font-display text-2xl font-bold text-emerald-300 tabular-nums mt-1">
+              <div className="bg-emerald-50 dark:bg-[#14141B] border border-emerald-200 dark:border-emerald-500/25 rounded-2xl p-4">
+                <p className="text-xs text-emerald-700 dark:text-emerald-300/80">Clean</p>
+                <p className="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums mt-1">
                   {scanSummary.cleanCount}
                 </p>
               </div>
-              <div className="bg-[#14141B] border border-amber-500/25 rounded-2xl p-4">
-                <p className="text-xs text-amber-300/80">Suspicious</p>
-                <p className="font-display text-2xl font-bold text-amber-300 tabular-nums mt-1">
+              <div className="bg-amber-50 dark:bg-[#14141B] border border-amber-200 dark:border-amber-500/25 rounded-2xl p-4">
+                <p className="text-xs text-amber-700 dark:text-amber-300/80">Suspicious</p>
+                <p className="font-display text-2xl font-bold text-amber-700 dark:text-amber-300 tabular-nums mt-1">
                   {scanSummary.suspiciousCount}
                 </p>
               </div>
-              <div className="bg-[#14141B] border border-red-500/30 rounded-2xl p-4">
-                <p className="text-xs text-red-300/80">Malicious</p>
-                <p className="font-display text-2xl font-bold text-red-300 tabular-nums mt-1">
+              <div className="bg-red-50 dark:bg-[#14141B] border border-red-200 dark:border-red-500/30 rounded-2xl p-4">
+                <p className="text-xs text-red-700 dark:text-red-300/80">Malicious</p>
+                <p className="font-display text-2xl font-bold text-red-700 dark:text-red-300 tabular-nums mt-1">
                   {scanSummary.maliciousCount}
                 </p>
               </div>
@@ -986,9 +1198,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           )}
 
           {scanFindings.length > 0 && (
-            <div className="bg-[#14141B] border border-white/10 rounded-3xl p-5 space-y-3">
-              <h3 className="font-display text-base font-bold text-white">Scan Findings</h3>
-              <div className="divide-y divide-white/8">
+            <div className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-3">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">Scan Findings</h3>
+              <div className="divide-y divide-slate-200 dark:divide-white/8">
                 {scanFindings.map((finding) => (
                   <div
                     key={`${finding.targetType}_${finding.targetId}`}
@@ -996,19 +1208,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   >
                     <div className="flex items-start gap-3 min-w-0">
                       {finding.status === 'clean' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0 mt-0.5" />
                       ) : finding.status === 'suspicious' ? (
-                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <AlertTriangle className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0 mt-0.5" />
                       ) : (
-                        <FileWarning className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                        <FileWarning className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-xs font-bold text-white truncate">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           [{finding.targetType.toUpperCase()}] {finding.label}
                         </p>
-                        <p className="text-[11px] text-white/45 truncate">{finding.url}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-white/45 truncate">{finding.url}</p>
                         {finding.reasons.length > 0 && (
-                          <p className="text-xs text-red-300">
+                          <p className="text-xs text-red-600 dark:text-red-300">
                             {finding.reasons.join(' · ')}
                           </p>
                         )}
@@ -1020,7 +1232,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         type="button"
                         disabled={busyId === finding.targetId}
                         onClick={() => void handleRemoveFinding(finding)}
-                        className="px-3.5 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/35 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+                        className="px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-500/20 hover:bg-red-100 dark:hover:bg-red-500/30 border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Remove Malware</span>
@@ -1033,16 +1245,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           )}
 
           {scanHistory.length > 0 && (
-            <div className="bg-[#14141B] border border-white/10 rounded-3xl p-5 space-y-3">
-              <h3 className="font-display text-sm font-bold text-white">Recent Audit Logs</h3>
+            <div className="bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-3">
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">Recent Audit Logs</h3>
               <div className="space-y-2">
                 {scanHistory.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-2xl bg-[#0D0D12] border border-white/8 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                    className="rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/8 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
                   >
-                    <span className="text-white/85">{log.summary}</span>
-                    <span className="text-[11px] text-white/45 shrink-0">
+                    <span className="text-slate-700 dark:text-white/85">{log.summary}</span>
+                    <span className="text-[11px] text-slate-500 dark:text-white/45 shrink-0">
                       Removed: {log.removedCount}
                     </span>
                   </div>
@@ -1050,6 +1262,265 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Tab: Upload Video on Behalf of Content Creator */}
+      {subTab === 'upload-video' && (
+        <div className="max-w-2xl mx-auto bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-6 space-y-5">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Upload Video on Behalf of Content Creator
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-white/60">
+              Select a content creator below and publish a video or photo reel directly to their profile and feed.
+            </p>
+          </div>
+
+          <form onSubmit={handlePublishBehalfVideo} className="space-y-4">
+            <div className="space-y-2">
+              <label htmlFor="behalf-creator" className="block text-xs font-semibold text-slate-700 dark:text-white/80">
+                Content Creator
+              </label>
+              <select
+                id="behalf-creator"
+                value={behalfCreatorId}
+                onChange={(e) => setBehalfCreatorId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#9B1FE8]"
+              >
+                {creators.map((c) => (
+                  <option key={c.uid} value={c.uid}>
+                    {c.displayName} ({c.handle})
+                  </option>
+                ))}
+              </select>
+
+              {selectedBehalfCreator && (
+                <div className="flex items-center gap-3 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 p-3">
+                  <MediaThumb
+                    src={selectedBehalfCreator.avatarUrl}
+                    alt={selectedBehalfCreator.displayName}
+                    className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-white/15"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {selectedBehalfCreator.displayName}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-white/55 truncate">
+                      {selectedBehalfCreator.handle} · {selectedBehalfCreator.category}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="behalf-media-url" className="block text-xs font-semibold text-slate-700 dark:text-white/80">
+                Video / Photo File or URL
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="behalf-media-url"
+                  type="text"
+                  value={behalfVideoUrl}
+                  onChange={(e) => setBehalfVideoUrl(e.target.value)}
+                  placeholder="https://.../video.mp4 or upload file"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                />
+                <label className="px-4 py-2.5 rounded-xl bg-[#9B1FE8] hover:bg-[#AD38F5] text-xs font-semibold text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{behalfUploading ? 'Uploading...' : 'Choose File'}</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp"
+                    onChange={handleBehalfMediaFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="behalf-title" className="block text-xs font-semibold text-slate-700 dark:text-white/80 mb-1">
+                  Video Title
+                </label>
+                <input
+                  id="behalf-title"
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={behalfTitle}
+                  onChange={(e) => setBehalfTitle(e.target.value)}
+                  placeholder="Enter reel title"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                />
+              </div>
+              <div>
+                <label htmlFor="behalf-sound" className="block text-xs font-semibold text-slate-700 dark:text-white/80 mb-1">
+                  Sound Title
+                </label>
+                <input
+                  id="behalf-sound"
+                  type="text"
+                  maxLength={100}
+                  value={behalfSound}
+                  onChange={(e) => setBehalfSound(e.target.value)}
+                  placeholder="Original Sound"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="behalf-caption" className="block text-xs font-semibold text-slate-700 dark:text-white/80 mb-1">
+                Caption
+              </label>
+              <textarea
+                id="behalf-caption"
+                rows={2}
+                maxLength={300}
+                value={behalfCaption}
+                onChange={(e) => setBehalfCaption(e.target.value)}
+                placeholder="Write a caption for the creator's video..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="behalf-thumb" className="block text-xs font-semibold text-slate-700 dark:text-white/80 mb-1">
+                  Thumbnail URL (optional)
+                </label>
+                <input
+                  id="behalf-thumb"
+                  type="text"
+                  value={behalfThumbUrl}
+                  onChange={(e) => setBehalfThumbUrl(e.target.value)}
+                  placeholder="Defaults to media URL"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                />
+              </div>
+              <div>
+                <label htmlFor="behalf-vis" className="block text-xs font-semibold text-slate-700 dark:text-white/80 mb-1">
+                  Visibility
+                </label>
+                <select
+                  id="behalf-vis"
+                  value={behalfVisibility}
+                  onChange={(e) =>
+                    setBehalfVisibility(e.target.value as 'public' | 'followers' | 'private')
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#9B1FE8]"
+                >
+                  <option value="public">Public</option>
+                  <option value="followers">Followers</option>
+                  <option value="private">Private</option>
+                </select>
+              </div>
+            </div>
+
+            {behalfStatusMsg && (
+              <p className="text-xs text-[#7C3AED] dark:text-[#E9A8FF] bg-[#9B1FE8]/10 dark:bg-[#9B1FE8]/15 border border-[#9B1FE8]/25 dark:border-[#9B1FE8]/35 rounded-xl px-3.5 py-2">
+                {behalfStatusMsg}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={behalfPublishing || behalfUploading}
+              className="w-full py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold disabled:opacity-60 transition-colors"
+            >
+              {behalfPublishing
+                ? 'Publishing Video...'
+                : `Publish Video for ${selectedBehalfCreator?.displayName || 'Creator'}`}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Tab: App Appearance Color (Admin Panel ONLY — matches screenshot) */}
+      {subTab === 'appearance' && (
+        <div className="max-w-xl mx-auto space-y-4">
+          <div className="bg-white dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-[28px] p-5 shadow-sm dark:shadow-none space-y-5">
+            {/* App Appearance Row */}
+            <button
+              type="button"
+              onClick={() => onToggleTheme?.()}
+              className="w-full flex items-center justify-between gap-3 text-left"
+            >
+              <div className="flex items-center gap-3.5">
+                <span className="w-10 h-10 rounded-full bg-indigo-50 dark:bg-white/10 text-indigo-500 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                  <Sun className="w-5 h-5" />
+                </span>
+                <span className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  App Appearance
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 text-sm font-medium text-slate-500 dark:text-white/60">
+                <span>{theme === 'light' ? 'Light Mode' : 'Dark Mode'}</span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
+
+            {/* Inner Rounded App Appearance Color Swatch Card */}
+            <div className="rounded-3xl bg-slate-50/90 dark:bg-[#0E0E14] border border-slate-200/80 dark:border-white/10 p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  App Appearance Color
+                </h3>
+                <span
+                  className="px-3 py-1 rounded-full text-[11px] font-bold text-white shadow-xs shrink-0"
+                  style={{
+                    background: `linear-gradient(90deg, ${activeColorOption.gradientFrom}, ${activeColorOption.accent})`,
+                  }}
+                >
+                  {activeColorOption.badgeLabel}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-3 sm:gap-4">
+                {APPEARANCE_COLORS.map((swatch) => {
+                  const isActive = swatch.id === appearanceColor;
+                  return (
+                    <button
+                      key={swatch.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeAppearanceColor(swatch.id);
+                        onToast(`Appearance color set to ${swatch.badgeLabel}`);
+                      }}
+                      className="flex flex-col items-center gap-2 group focus:outline-none"
+                    >
+                      <span
+                        className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105 ${
+                          isActive
+                            ? 'ring-2 ring-offset-2 ring-offset-slate-50 dark:ring-offset-[#0E0E14] ring-[#8B2CF5] shadow-lg'
+                            : 'shadow-xs'
+                        }`}
+                        style={{ background: swatch.swatchStyle }}
+                      >
+                        {isActive && (
+                          <span className="w-7 h-7 rounded-full bg-slate-900/55 text-white flex items-center justify-center backdrop-blur-xs">
+                            <Check className="w-4 h-4 stroke-[3]" />
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          isActive
+                            ? 'text-slate-900 dark:text-white'
+                            : 'text-slate-500 dark:text-white/60'
+                        }`}
+                      >
+                        {swatch.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

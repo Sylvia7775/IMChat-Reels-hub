@@ -7,6 +7,7 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { apiUrl, parseJsonResponse } from './api';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import { sanitizeMediaUrl } from './imchat';
 
@@ -72,8 +73,41 @@ export function normalizeUsernamePair(
 }
 
 /**
+ * Compresses an uploaded image file to a compact JPEG data URL as a client-side fallback
+ * when the backend /api/uploads endpoint is unreachable on static hosting.
+ */
+async function compressImageToDataUrl(file: File, maxDim = 420, quality = 0.82): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Selected file could not be decoded as an image.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
  * Uploads a custom profile image (different from imchat's default/remote avatar)
- * through /api/uploads (with automatic server malware screening).
+ * through /api/uploads (with automatic server malware screening), falling back
+ * to a compact compressed local JPEG data URL on static hosts without /api/uploads.
  */
 export async function uploadProfileAvatarImage(file: File): Promise<string> {
   const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -89,20 +123,116 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  const res = await fetch('/api/uploads', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fileName: `avatar_${file.name}`,
-      mimeType,
-      base64,
-    }),
-  });
-  const data = (await res.json()) as { url?: string; error?: string };
-  if (!res.ok || !data.url) {
-    throw new Error(data.error || 'Failed to upload profile image.');
+  try {
+    const res = await fetch(apiUrl('/api/uploads'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: `avatar_${file.name}`,
+        mimeType,
+        base64,
+      }),
+    });
+    const data = await parseJsonResponse<{ url?: string; error?: string }>(
+      res,
+      'Image upload API is not available on this host.'
+    );
+    if (res.ok && data.url) {
+      return data.url.startsWith('/api/') ? apiUrl(data.url) : data.url;
+    }
+  } catch {
+    // Fallback cleanly to compressed local image on static hosts
   }
-  return data.url;
+
+  return compressImageToDataUrl(file);
+}
+
+/**
+ * Atomically updates a verified user's profile and optionally changes their handle
+ * by creating a new usernames/{usernameLower} reservation alongside users/{uid}.
+ */
+export async function updateUserProfileWithHandle(input: {
+  uid: string;
+  displayName: string;
+  handle: string;
+  currentHandle: string;
+  bio: string;
+  profileImage?: string;
+}): Promise<{ username: string; usernameLower: string; displayName: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || user.uid !== input.uid) {
+    const pair = normalizeUsernamePair(input.handle, 'user');
+    return {
+      username: pair.username,
+      usernameLower: pair.usernameLower,
+      displayName: input.displayName.trim().slice(0, 60) || 'User',
+    };
+  }
+
+  const userRef = doc(db, 'users', input.uid);
+  const currentPair = normalizeUsernamePair(input.currentHandle || 'user', 'user');
+  const nextPair = normalizeUsernamePair(input.handle || input.currentHandle || 'user', 'user');
+  const cleanName = input.displayName.trim().slice(0, 60) || 'User';
+  const cleanBio = input.bio.trim().slice(0, 240);
+  const canPersistImage =
+    typeof input.profileImage === 'string' &&
+    input.profileImage.length > 0 &&
+    input.profileImage.length <= 1000 &&
+    !input.profileImage.startsWith('data:');
+
+  const handleChanged = nextPair.usernameLower !== currentPair.usernameLower;
+
+  try {
+    if (handleChanged) {
+      const nextRef = doc(db, 'usernames', nextPair.usernameLower);
+      const existingSnap = await getDoc(nextRef);
+      if (existingSnap.exists() && existingSnap.data()?.uid !== input.uid) {
+        throw new Error(`Handle ${nextPair.username} is already taken. Try another handle.`);
+      }
+      const batch = writeBatch(db);
+      if (!existingSnap.exists()) {
+        batch.set(nextRef, {
+          uid: input.uid,
+          username: nextPair.username,
+          createdAt: serverTimestamp(),
+        });
+      }
+      batch.update(userRef, {
+        username: nextPair.username,
+        usernameLower: nextPair.usernameLower,
+        displayName: cleanName,
+        bio: cleanBio,
+        ...(canPersistImage ? { profileImage: input.profileImage } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return {
+        username: nextPair.username,
+        usernameLower: nextPair.usernameLower,
+        displayName: cleanName,
+      };
+    }
+
+    const batch = writeBatch(db);
+    batch.update(userRef, {
+      displayName: cleanName,
+      bio: cleanBio,
+      ...(canPersistImage ? { profileImage: input.profileImage } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already taken')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${input.uid}`);
+  }
+
+  return {
+    username: currentPair.username,
+    usernameLower: currentPair.usernameLower,
+    displayName: cleanName,
+  };
 }
 
 /**

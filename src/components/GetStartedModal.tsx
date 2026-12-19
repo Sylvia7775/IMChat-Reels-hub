@@ -1,21 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   Globe,
   Lock,
   Mail,
+  MessageSquareText,
+  RefreshCw,
   ShieldCheck,
   User as UserIcon,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
+import { apiUrl, parseJsonResponse } from '../lib/api';
 import {
   IMCHAT_AISTUDIO_URL,
   buildImchatEmbeddedAuthUrl,
   buildImchatProfileUrl,
 } from '../lib/imchat';
-import { executeRecaptcha } from '../lib/recaptcha';
+import { RECAPTCHA_SITE_KEY, executeRecaptcha } from '../lib/recaptcha';
 import { MediaThumb } from './MediaThumb';
 
 export interface ImchatSessionUser {
@@ -38,7 +43,10 @@ interface GetStartedModalProps {
     imchatProfileUrl: string;
   }) => void;
   onContinueGuest: (guestName: string) => void;
+  onOpenMessages?: () => void;
   onCloseAfterSignup?: () => void;
+  currentUserName?: string;
+  onContinueSignedIn?: () => void;
   initialGuestName?: string;
   forceGuestNamePrompt?: boolean;
   isSigningIn: boolean;
@@ -51,7 +59,10 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
   onSignInWithGoogle,
   onImchatAuthSuccess,
   onContinueGuest,
+  onOpenMessages,
   onCloseAfterSignup,
+  currentUserName,
+  onContinueSignedIn,
   initialGuestName = '',
   forceGuestNamePrompt = false,
   isSigningIn,
@@ -72,6 +83,10 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
   const [signupPassword, setSignupPassword] = useState('');
   const [signupAvatar, setSignupAvatar] = useState('');
 
+  const [recaptchaTokenPreview, setRecaptchaTokenPreview] = useState<string | null>(null);
+  const [loadingRecaptchaToken, setLoadingRecaptchaToken] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'site' | 'token' | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [imchatRedirectState, setImchatRedirectState] = useState<{
@@ -84,6 +99,30 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
       setShowGuestNameForm(true);
     }
   }, [forceGuestNamePrompt]);
+
+  const refreshRecaptchaToken = async () => {
+    setLoadingRecaptchaToken(true);
+    try {
+      const token = await executeRecaptcha('imchat_signup');
+      setRecaptchaTokenPreview(token);
+      return token;
+    } finally {
+      setLoadingRecaptchaToken(false);
+    }
+  };
+
+  useEffect(() => {
+    if (authTab === 'signup' && !recaptchaTokenPreview && !loadingRecaptchaToken) {
+      void refreshRecaptchaToken();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authTab]);
+
+  const handleCopyRecaptchaValue = (kind: 'site' | 'token', value: string) => {
+    void navigator.clipboard?.writeText(value);
+    setCopiedKey(kind);
+    window.setTimeout(() => setCopiedKey((prev) => (prev === kind ? null : prev)), 1500);
+  };
 
   const combinedError = localError || errorMessage;
 
@@ -113,7 +152,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
     setSubmitting(true);
     try {
       const recaptchaToken = await executeRecaptcha('imchat_login');
-      const res = await fetch('/api/imchat/auth', {
+      const res = await fetch(apiUrl('/api/imchat/auth'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -127,13 +166,16 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
           recaptchaToken,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         token?: string;
         user?: ImchatSessionUser;
         redirectTarget?: 'reel_profile' | 'imchat_profile';
         imchatProfileUrl?: string;
         error?: string;
-      };
+      }>(
+        res,
+        'The imchat login API is not available on this host yet. Use "Continue with Google" or configure VITE_API_BASE_URL to point to your backend server.'
+      );
       if (!res.ok || !data.token || !data.user) {
         throw new Error(data.error || 'Login failed.');
       }
@@ -155,8 +197,8 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
     setLocalError(null);
     setSubmitting(true);
     try {
-      const recaptchaToken = await executeRecaptcha('imchat_signup');
-      const res = await fetch('/api/imchat/auth', {
+      const recaptchaToken = (await refreshRecaptchaToken()) || recaptchaTokenPreview;
+      const res = await fetch(apiUrl('/api/imchat/auth'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -173,13 +215,16 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
           recaptchaToken,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         token?: string;
         user?: ImchatSessionUser;
         redirectTarget?: 'reel_profile' | 'imchat_profile';
         imchatProfileUrl?: string;
         error?: string;
-      };
+      }>(
+        res,
+        'The imchat sign-up API is not available on this host yet. Use "Continue with Google" or configure VITE_API_BASE_URL to point to your backend server.'
+      );
       if (!res.ok || !data.token || !data.user) {
         throw new Error(data.error || 'Sign up failed.');
       }
@@ -238,25 +283,28 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
 
           <div className="absolute bottom-3 inset-x-5 text-center">
             <h1 className="font-display text-2xl font-bold tracking-tight text-white">
-              {showGuestNameForm ? 'Guest Identification' : 'imchat & imchat reels'}
-            </h1>
-            <p className="text-xs text-white/70 mt-0.5">
               {showGuestNameForm
-                ? 'Type your name to continue — guests are identified by name'
-                : 'Sign in to open your reel profile, or sign up with imchat.im'}
-            </p>
+                ? 'Guest Identification'
+                : authTab === 'signup'
+                  ? 'Sign up'
+                  : 'Sign in'}
+            </h1>
+            {showGuestNameForm && (
+              <p className="text-xs text-white/70 mt-0.5">
+                Type your name to continue — guests are identified by name
+              </p>
+            )}
           </div>
         </div>
 
-        {/* Mode Switcher: Log in | Sign up | imchat.im Embed */}
-        {!showGuestNameForm && (
+        {/* Mode Switcher: Sign in | Sign up */}
+        {!showGuestNameForm && authTab !== 'embed' && (
           <div className="px-5 pt-2 pb-3 border-b border-white/10 bg-[#14141B]">
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#0D0D12] border border-white/10">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#0D0D12] border border-white/10">
               {(
                 [
-                  { id: 'login', label: 'Log in' },
+                  { id: 'login', label: 'Sign in' },
                   { id: 'signup', label: 'Sign up' },
-                  { id: 'embed', label: 'imchat.im' },
                 ] as const
               ).map((t) => (
                 <button
@@ -373,6 +421,16 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
             </div>
           ) : authTab === 'login' ? (
             <div className="space-y-4">
+              {currentUserName && onContinueSignedIn && (
+                <button
+                  type="button"
+                  onClick={onContinueSignedIn}
+                  className="w-full min-h-[46px] px-5 py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#9B1FE8]/25"
+                >
+                  <span>Continue as {currentUserName}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={isSigningIn || submitting}
@@ -388,9 +446,23 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
                 <span>{isSigningIn ? 'Signing in...' : 'Continue with Google'}</span>
               </button>
 
+              <button
+                type="button"
+                disabled={isSigningIn || submitting}
+                onClick={() => {
+                  setLocalError(null);
+                  setEmbedMode('login');
+                  setAuthTab('embed');
+                }}
+                className="w-full min-h-[46px] px-5 py-3 rounded-2xl bg-[#9B1FE8]/15 hover:bg-[#9B1FE8]/25 border border-[#9B1FE8]/45 text-white text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+              >
+                <MessageSquareText className="w-4 h-4 text-[#E040FB] shrink-0" />
+                <span>Sign in with imchat</span>
+              </button>
+
               <div className="flex items-center gap-3">
                 <div className="h-px flex-1 bg-white/10" />
-                <span className="text-[11px] text-white/45">or log in with imchat account</span>
+                <span className="text-[11px] text-white/45">or sign in with email</span>
                 <div className="h-px flex-1 bg-white/10" />
               </div>
 
@@ -423,13 +495,9 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
                   disabled={submitting || isSigningIn}
                   className="w-full min-h-[46px] px-5 py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold transition-colors shadow-lg shadow-[#9B1FE8]/25 disabled:opacity-60"
                 >
-                  {submitting ? 'Logging in...' : 'Log in to Reel Profile'}
+                  {submitting ? 'Signing in...' : 'Sign in'}
                 </button>
               </form>
-
-              <p className="text-[11px] text-center text-white/50">
-                Logging in from imchat reels takes you directly to your reel profile page.
-              </p>
             </div>
           ) : authTab === 'signup' ? (
             <form
@@ -498,49 +566,126 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
                 className="w-full px-3.5 py-2.5 rounded-2xl bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
 
-              <div className="space-y-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full min-h-[44px] px-5 py-2.5 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                >
-                  <span>{submitting ? 'Creating account...' : 'Sign up with imchat.im'}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
+              {/* reCAPTCHA Enterprise Banner (shown ONLY in Sign up form) */}
+              <div className="rounded-2xl bg-[#0D0D12] border border-white/12 p-3 space-y-2.5 shadow-inner">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-8 rounded-lg bg-white flex items-center justify-center shrink-0 shadow-sm"
+                    >
+                      <svg viewBox="0 0 24 24" className="w-5 h-5">
+                        <path
+                          fill="#4285F4"
+                          d="M12 2a10 10 0 0 1 8.48 4.7l-2.85 2.02A6.5 6.5 0 0 0 5.5 12H2A10 10 0 0 1 12 2z"
+                        />
+                        <path
+                          fill="#1C3AA9"
+                          d="M22 12a10 10 0 0 1-10 10 10 10 0 0 1-8.48-4.7l2.85-2.02A6.5 6.5 0 0 0 18.5 12H22z"
+                        />
+                        <path fill="#4285F4" d="M21 5v6h-6l2.3-2.3L21 5z" />
+                        <path fill="#ABABAB" d="M3 19v-6h6l-2.3 2.3L3 19z" />
+                      </svg>
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-white truncate">
+                        Protected by reCAPTCHA Enterprise
+                      </p>
+                      <p className="text-[10px] text-white/50 truncate">
+                        <a
+                          href="https://policies.google.com/privacy"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-white/80 underline"
+                        >
+                          Privacy
+                        </a>{' '}
+                        ·{' '}
+                        <a
+                          href="https://policies.google.com/terms"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-white/80 underline"
+                        >
+                          Terms
+                        </a>{' '}
+                        ·{' '}
+                        <span className={recaptchaTokenPreview ? 'text-emerald-400' : 'text-amber-300'}>
+                          {loadingRecaptchaToken
+                            ? 'Checking...'
+                            : recaptchaTokenPreview
+                              ? 'Verified'
+                              : 'Ready'}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingRecaptchaToken}
+                    onClick={() => void refreshRecaptchaToken()}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 text-[#D946EF] ${loadingRecaptchaToken ? 'animate-spin' : ''}`}
+                    />
+                    <span>{loadingRecaptchaToken ? '...' : 'Refresh'}</span>
+                  </button>
+                </div>
 
+                <div className="flex items-center gap-1.5 rounded-xl bg-[#14141B] border border-white/10 px-2.5 py-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-white/45 shrink-0">
+                    Key
+                  </span>
+                  <code className="flex-1 min-w-0 text-[10px] text-[#E9A8FF] truncate font-mono">
+                    {RECAPTCHA_SITE_KEY}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRecaptchaValue('site', RECAPTCHA_SITE_KEY)}
+                    aria-label="Copy reCAPTCHA site key"
+                    className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
+                  >
+                    {copiedKey === 'site' ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1">
                 <button
                   type="button"
-                  disabled={submitting}
-                  onClick={() => void handleSignupSubmit('imchat_reels')}
-                  className="w-full min-h-[42px] px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors disabled:opacity-60"
+                  onClick={() => onOpenMessages?.()}
+                  className="w-full min-h-[46px] px-5 py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#9B1FE8]/25"
                 >
-                  Sign up &amp; open my imchat reels profile
+                  <MessageSquareText className="w-4 h-4" />
+                  <span>Message</span>
                 </button>
               </div>
             </form>
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setEmbedMode('login')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                      embedMode === 'login' ? 'bg-[#9B1FE8] text-white' : 'bg-white/10 text-white/70'
-                    }`}
-                  >
-                    imchat Login
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEmbedMode('signup')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                      embedMode === 'signup' ? 'bg-[#9B1FE8] text-white' : 'bg-white/10 text-white/70'
-                    }`}
-                  >
-                    imchat Sign up
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('login');
+                    setLocalError(null);
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Sign in</span>
+                </button>
 
                 <a
                   href={buildImchatEmbeddedAuthUrl(embedMode)}
@@ -580,7 +725,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
             </div>
           )}
 
-          {!showGuestNameForm && !imchatRedirectState && (
+          {!showGuestNameForm && !imchatRedirectState && authTab !== 'signup' && (
             <button
               type="button"
               onClick={handleRequestGuestAccess}
@@ -589,12 +734,6 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
               Continue as Guest (Enter Your Name)
             </button>
           )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-white/8 bg-[#101016] flex items-center justify-center gap-2 text-[11px] text-white/50">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#B656F5] shrink-0" />
-          <span>Protected by reCAPTCHA Enterprise · Firebase &amp; imchat.im</span>
         </div>
       </div>
     </div>

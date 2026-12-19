@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { collection, doc } from 'firebase/firestore';
+import { apiUrl, parseJsonResponse } from '../lib/api';
 import { db } from '../lib/firebase';
 import { executeRecaptcha } from '../lib/recaptcha';
 import { uploadReelAssets } from '../lib/reelStorage';
@@ -202,7 +203,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
     setStatusError(null);
     try {
       const recaptchaToken = await executeRecaptcha('import_reel_url');
-      const res = await fetch('/api/reels/import-url', {
+      const res = await fetch(apiUrl('/api/reels/import-url'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -210,17 +211,20 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         },
         body: JSON.stringify({ url: trimmed, title: title.trim() }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         url?: string;
         mediaType?: 'video' | 'photo';
         error?: string;
-      };
+      }>(
+        res,
+        'The URL import API is not available on this host. Choose a file directly or configure VITE_API_BASE_URL.'
+      );
       if (!res.ok || !data.url) {
         throw new Error(data.error || 'Could not import video from that URL.');
       }
 
       if (userId && data.url.startsWith('/api/uploads/')) {
-        const fetched = await fetch(data.url);
+        const fetched = await fetch(apiUrl(data.url));
         if (fetched.ok) {
           const blob = await fetched.blob();
           await uploadBlobToStorage(
@@ -548,30 +552,30 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       {/* Right: Publish Details & WeedChat Auto-Share */}
       <form
         onSubmit={handleSubmit}
-        className="lg:col-span-6 bg-[#14141B] border border-white/10 rounded-3xl p-6 space-y-5"
+        className="lg:col-span-6 bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-6 space-y-5 shadow-sm dark:shadow-none"
       >
         <div className="space-y-1">
-          <h2 className="font-display text-xl font-bold text-white">Publish Short Video</h2>
-          <p className="text-sm text-white/60">
+          <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">Publish Short Video</h2>
+          <p className="text-sm text-slate-600 dark:text-white/60">
             Upload a clip, snap from your camera, or import a video URL from www.imchat.im or your connected AI Studio app.
           </p>
         </div>
 
         {/* Import Video from URL (www.imchat.im / AI Studio / Direct Video) */}
-        <div className="space-y-1.5 rounded-2xl bg-[#0D0D12] border border-white/10 p-3.5">
-          <label htmlFor="reel-import-url" className="block text-xs font-semibold text-white/85">
+        <div className="space-y-1.5 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 p-3.5">
+          <label htmlFor="reel-import-url" className="block text-xs font-semibold text-slate-800 dark:text-white/85">
             Upload from URL (imchat.im / AI Studio / MP4)
           </label>
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
-              <Link2 className="w-4 h-4 text-[#B656F5] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Link2 className="w-4 h-4 text-[#9B1FE8] dark:text-[#B656F5] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 id="reel-import-url"
                 type="url"
                 value={importUrl}
                 onChange={(e) => setImportUrl(e.target.value)}
                 placeholder="https://www.imchat.im/... or https://.../video.mp4"
-                className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#14141B] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
             <button
@@ -583,7 +587,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               {importingUrl ? 'Importing...' : 'Import'}
             </button>
           </div>
-          <p className="text-[11px] text-white/45">
+          <p className="text-[11px] text-slate-500 dark:text-white/45">
             Accepts video links from www.imchat.im, aistudio.google.com/apps/40ba1d3f-3721-4e80-82b0-a0232b762e35, and direct video files.
           </p>
         </div>
@@ -591,7 +595,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         {/* Template quick picker */}
         {postMode === 'template' && (
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-white/70">
+            <label className="block text-xs font-medium text-slate-700 dark:text-white/70">
               Studio Backdrops
             </label>
             <div className="grid grid-cols-3 gap-2.5">
@@ -609,7 +613,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
                   className={`relative rounded-2xl overflow-hidden aspect-[4/5] border transition-all ${
                     previewUrl === tpl.url
                       ? 'border-[#9B1FE8] ring-2 ring-[#9B1FE8]/40'
-                      : 'border-white/10 hover:border-white/30'
+                      : 'border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/30'
                   }`}
                 >
                   <MediaThumb src={tpl.url} alt={tpl.label} className="w-full h-full object-cover" />
@@ -623,7 +627,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         )}
 
         <div className="space-y-1.5">
-          <label htmlFor="reel-title" className="block text-xs font-medium text-white/75">
+          <label htmlFor="reel-title" className="block text-xs font-medium text-slate-700 dark:text-white/75">
             Title
           </label>
           <input
@@ -633,12 +637,12 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Backstage Golden Hour"
-            className="w-full px-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+            className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
           />
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="reel-caption" className="block text-xs font-medium text-white/75">
+          <label htmlFor="reel-caption" className="block text-xs font-medium text-slate-700 dark:text-white/75">
             Caption
           </label>
           <textarea
@@ -648,29 +652,29 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
             value={caption}
             onChange={(e) => setCaption(e.target.value)}
             placeholder="Share the moment or drop a prompt for imchat.im..."
-            className="w-full px-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
+            className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8] resize-none"
           />
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="reel-sound" className="block text-xs font-medium text-white/75">
+          <label htmlFor="reel-sound" className="block text-xs font-medium text-slate-700 dark:text-white/75">
             Sound Track
           </label>
           <div className="relative">
-            <Music2 className="w-4 h-4 text-[#B656F5] absolute left-4 top-1/2 -translate-y-1/2" />
+            <Music2 className="w-4 h-4 text-[#9B1FE8] dark:text-[#B656F5] absolute left-4 top-1/2 -translate-y-1/2" />
             <input
               id="reel-sound"
               type="text"
               maxLength={100}
               value={soundTitle}
               onChange={(e) => setSoundTitle(e.target.value)}
-              className="w-full pl-11 pr-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/10 text-sm text-white focus:outline-none focus:border-[#9B1FE8]"
+              className="w-full pl-11 pr-4 py-3 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#9B1FE8]"
             />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <span className="block text-xs font-medium text-white/75">Visibility</span>
+          <span className="block text-xs font-medium text-slate-700 dark:text-white/75">Visibility</span>
           <div className="grid grid-cols-3 gap-2">
             {(
               [
@@ -685,8 +689,8 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
                 onClick={() => setVisibility(opt.id)}
                 className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors ${
                   visibility === opt.id
-                    ? 'bg-[#9B1FE8]/20 border-[#9B1FE8] text-white'
-                    : 'bg-[#0D0D12] border-white/10 text-white/65 hover:text-white'
+                    ? 'bg-[#9B1FE8]/15 dark:bg-[#9B1FE8]/20 border-[#9B1FE8] text-[#7C3AED] dark:text-white'
+                    : 'bg-white dark:bg-[#0D0D12] border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {opt.label}
@@ -699,20 +703,20 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         <button
           type="button"
           onClick={() => setShareToWeedchat((s) => !s)}
-          className="w-full flex items-center justify-between gap-4 px-4 py-3.5 rounded-2xl bg-[#0D0D12] border border-white/10 hover:border-white/20 transition-colors text-left"
+          className="w-full flex items-center justify-between gap-4 px-4 py-3.5 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20 transition-colors text-left"
         >
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#9B1FE8]/20 text-[#D946EF] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[#9B1FE8]/15 dark:bg-[#9B1FE8]/20 text-[#9B1FE8] dark:text-[#D946EF] flex items-center justify-center shrink-0">
               <Send className="w-4 h-4" />
             </div>
             <div>
-              <p className="text-sm font-semibold text-white">Auto-share to imchat.im</p>
-              <p className="text-xs text-white/55">Send this reel card to your connected imchat room</p>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">Auto-share to imchat.im</p>
+              <p className="text-xs text-slate-500 dark:text-white/55">Send this reel card to your connected imchat room</p>
             </div>
           </div>
           <div
             className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors ${
-              shareToWeedchat ? 'bg-[#9B1FE8] text-white' : 'bg-white/10 text-transparent'
+              shareToWeedchat ? 'bg-[#9B1FE8] text-white' : 'bg-slate-200 dark:bg-white/10 text-transparent'
             }`}
           >
             <Check className="w-3.5 h-3.5" />
@@ -720,7 +724,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         </button>
 
         {statusError && (
-          <p className="text-xs text-red-300 bg-red-500/15 border border-red-500/30 rounded-xl px-3.5 py-2.5">
+          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2.5">
             {statusError}
           </p>
         )}
@@ -729,7 +733,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="px-4 py-3 rounded-full bg-white/10 hover:bg-white/15 text-sm font-semibold text-white flex items-center gap-2 whitespace-nowrap"
+            className="px-4 py-3 rounded-full bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 whitespace-nowrap"
           >
             <Video className="w-4 h-4" />
             <span>Choose File</span>
@@ -748,6 +752,11 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
           </button>
         </div>
       </form>
+
+      <footer className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-white/10 text-[11px] text-slate-500 dark:text-white/50">
+        <span>Protected by reCAPTCHA Enterprise · Firebase &amp; imchat.im</span>
+        <span>Your uploads are deletion-protected by default.</span>
+      </footer>
     </div>
   );
 };

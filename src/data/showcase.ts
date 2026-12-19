@@ -6,6 +6,9 @@ export interface CreatorItem {
   bio: string;
   avatarUrl: string;
   coverUrl: string;
+  email?: string;
+  location?: string;
+  zipCode?: string;
   followersCount: number;
   followingCount: number;
   likesCount: number;

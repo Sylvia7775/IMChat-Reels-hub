@@ -283,6 +283,7 @@ const PARTNER_ORIGINS = new Set([
   'https://www.imchat.im',
   'https://imchat.im',
   'https://aistudio.google.com',
+  'https://im-chat-reels-hub.vercel.app',
   'https://ais-pre-yjair4vnv4bq7uo3zq34hv-321081453456.europe-west2.run.app',
   'https://ais-dev-yjair4vnv4bq7uo3zq34hv-321081453456.europe-west2.run.app',
 ]);

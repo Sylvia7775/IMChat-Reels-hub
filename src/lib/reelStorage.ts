@@ -1,4 +1,5 @@
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { apiUrl, parseJsonResponse } from './api';
 import { storage } from './firebase';
 
 export async function generateThumbnailBlobFromVideo(fileOrBlob: Blob): Promise<Blob | null> {
@@ -70,16 +71,19 @@ async function uploadToLocalFallback(
     reader.readAsDataURL(blob);
   });
 
-  const res = await fetch('/api/uploads', {
+  const res = await fetch(apiUrl('/api/uploads'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fileName, mimeType, base64 }),
   });
-  const data = (await res.json()) as { url?: string; error?: string };
+  const data = await parseJsonResponse<{ url?: string; error?: string }>(
+    res,
+    'Upload server is not available on this host. Sign in with Google to upload directly to Firebase Storage, or configure VITE_API_BASE_URL.'
+  );
   if (!res.ok || !data.url) {
     throw new Error(data.error || 'Upload failed.');
   }
-  return data.url;
+  return data.url.startsWith('/api/') ? apiUrl(data.url) : data.url;
 }
 
 /**

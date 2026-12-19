@@ -22,6 +22,7 @@ import {
 } from 'firebase/firestore';
 import {
   Compass,
+  Film,
   Flame,
   Home,
   MessageCircle,
@@ -41,8 +42,10 @@ import { AdminPanel } from './components/AdminPanel';
 import { CreateStudio, NewVideoDraft } from './components/CreateStudio';
 import { GetStartedModal, ImchatSessionUser } from './components/GetStartedModal';
 import { MediaThumb } from './components/MediaThumb';
-import { ProfileView } from './components/ProfileView';
+import { MessageRecipient, MessagesPage } from './components/MessagesPage';
+import { ProfileSavePayload, ProfileView } from './components/ProfileView';
 import { ReelPlayer } from './components/ReelPlayer';
+import { LibraryUploadInput, ReelsLibrary } from './components/ReelsLibrary';
 import { WeedchatBridge, WeedchatConfig } from './components/WeedchatBridge';
 import {
   CommentItem,
@@ -53,6 +56,12 @@ import {
   VideoItem,
   formatCompactCount,
 } from './data/showcase';
+import { apiUrl, parseJsonResponse } from './lib/api';
+import {
+  AppearanceColorId,
+  applyAppearanceColor,
+  loadSavedAppearanceColor,
+} from './lib/appearance';
 import {
   OperationType,
   auth,
@@ -62,7 +71,6 @@ import {
 } from './lib/firebase';
 import {
   DEFAULT_IMCHAT_URL,
-  buildImchatMessageUrl,
   isTrustedImchatOrigin,
   sanitizeMediaUrl,
 } from './lib/imchat';
@@ -70,11 +78,22 @@ import { executeRecaptcha } from './lib/recaptcha';
 import {
   getAuthenticatedUser,
   isAdminUser,
+  normalizeUsernamePair,
+  updateUserProfileWithHandle,
   uploadProfileAvatarImage,
   uploadReel,
 } from './lib/userService';
 
-type AppTab = 'home' | 'trending' | 'following' | 'create' | 'search' | 'profile' | 'admin';
+type AppTab =
+  | 'library'
+  | 'home'
+  | 'trending'
+  | 'following'
+  | 'create'
+  | 'search'
+  | 'profile'
+  | 'admin'
+  | 'messages';
 type FeedFilter = 'trending' | 'live' | 'following';
 type DrawerTab = 'weedchat' | 'comments';
 
@@ -102,7 +121,53 @@ function sanitizeGuestName(raw: string): string {
   return cleaned;
 }
 
+interface LocalUserMeta {
+  displayName: string;
+  handle: string;
+  email: string;
+  location: string;
+  zipCode: string;
+  bio: string;
+}
+
+function loadLocalUserMeta(): LocalUserMeta {
+  try {
+    const raw = localStorage.getItem('imchat_user_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalUserMeta>;
+      return {
+        displayName: String(parsed.displayName || '').slice(0, 60),
+        handle: String(parsed.handle || '').slice(0, 40),
+        email: String(parsed.email || '').slice(0, 200),
+        location: String(parsed.location || '').slice(0, 80),
+        zipCode: String(parsed.zipCode || '').slice(0, 20),
+        bio: String(parsed.bio || '').slice(0, 240),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    displayName: '',
+    handle: '',
+    email: '',
+    location: '',
+    zipCode: '',
+    bio: '',
+  };
+}
+
+function saveLocalUserMeta(next: LocalUserMeta): void {
+  try {
+    localStorage.setItem('imchat_user_profile_v1', JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function loadLocalGuestName(): string {
+  const meta = loadLocalUserMeta();
+  if (meta.displayName.trim()) return meta.displayName.trim();
   try {
     return sanitizeGuestName(localStorage.getItem('imchat_reels_guest_name') || '');
   } catch {
@@ -111,6 +176,8 @@ function loadLocalGuestName(): string {
 }
 
 function loadLocalGuestBio(): string {
+  const meta = loadLocalUserMeta();
+  if (meta.bio.trim()) return meta.bio.trim();
   try {
     return (localStorage.getItem('imchat_reels_guest_bio') || '').slice(0, 240);
   } catch {
@@ -121,6 +188,24 @@ function loadLocalGuestBio(): string {
 function loadLocalCustomAvatars(): Record<string, string> {
   try {
     const raw = localStorage.getItem('imchat_custom_avatars_v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, string> = {};
+    for (const [uid, val] of Object.entries(parsed)) {
+      if (typeof val === 'string') {
+        const safe = sanitizeMediaUrl(val);
+        if (safe) clean[uid] = safe;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function loadLocalCustomCovers(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem('imchat_custom_covers_v1');
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const clean: Record<string, string> = {};
@@ -148,6 +233,21 @@ function loadLocalWeedchatConfig(): WeedchatConfig {
   return DEFAULT_WEEDCHAT_CONFIG;
 }
 
+function loadLocalProtectedMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem('imchat_reel_protection_v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, boolean> = {};
+    for (const [id, val] of Object.entries(parsed)) {
+      if (typeof val === 'boolean') clean[id] = val;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -155,25 +255,36 @@ export default function App() {
     token: string;
     user: ImchatSessionUser;
   } | null>(null);
+  const [localUserMeta, setLocalUserMeta] = useState<LocalUserMeta>(loadLocalUserMeta);
   const [guestName, setGuestName] = useState<string>(loadLocalGuestName);
   const [guestBio, setGuestBio] = useState<string>(loadLocalGuestBio);
   const [guestDismissed, setGuestDismissed] = useState<boolean>(() => Boolean(loadLocalGuestName()));
+  const [entryGateDismissed, setEntryGateDismissed] = useState<boolean>(false);
   const [forceGuestPrompt, setForceGuestPrompt] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [activeTab, setActiveTab] = useState<AppTab>('library');
+  const [previousTab, setPreviousTab] = useState<Exclude<AppTab, 'messages'>>('library');
+  const [messageRecipient, setMessageRecipient] = useState<MessageRecipient | null>(null);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('trending');
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [viewedCreatorId, setViewedCreatorId] = useState<string | null>(null);
 
+  const [localLibraryVideos, setLocalLibraryVideos] = useState<VideoItem[]>([]);
+  const [protectedReelsById, setProtectedReelsById] =
+    useState<Record<string, boolean>>(loadLocalProtectedMap);
+  const libraryObjectUrlsRef = useRef<Set<string>>(new Set());
   const [userVideos, setUserVideos] = useState<VideoItem[]>([]);
   const [imchatSyncedVideos, setImchatSyncedVideos] = useState<VideoItem[]>([]);
   const [imchatAvatarByUid, setImchatAvatarByUid] = useState<Record<string, string>>({});
   const [customAvatarsByUid, setCustomAvatarsByUid] =
     useState<Record<string, string>>(loadLocalCustomAvatars);
   const customAvatarsRef = useRef<Record<string, string>>(customAvatarsByUid);
+  const [customCoversByUid, setCustomCoversByUid] =
+    useState<Record<string, string>>(loadLocalCustomCovers);
+  const customCoversRef = useRef<Record<string, string>>(customCoversByUid);
   const [userCreators, setUserCreators] = useState<CreatorItem[]>([]);
   const [myProfile, setMyProfile] = useState<CreatorItem | null>(null);
   const [followedIds, setFollowedIds] = useState<Set<string>>(
@@ -194,6 +305,48 @@ export default function App() {
   const [commentText, setCommentText] = useState('');
   const [commentAlsoWeedchat, setCommentAlsoWeedchat] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('imchat_reels_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [appearanceColor, setAppearanceColor] =
+    useState<AppearanceColorId>(loadSavedAppearanceColor);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('imchat_reels_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    applyAppearanceColor(appearanceColor);
+  }, [appearanceColor]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const openMessagesPage = useCallback(
+    (recipient?: MessageRecipient) => {
+      if (activeTab !== 'messages') {
+        setPreviousTab(activeTab);
+      }
+      if (recipient) {
+        setMessageRecipient(recipient);
+      }
+      setEntryGateDismissed(true);
+      setShowAuthModal(false);
+      setMobileSheetOpen(false);
+      setActiveTab('messages');
+    },
+    [activeTab]
+  );
 
   const touchStartYRef = useRef<number | null>(null);
   const wheelLockRef = useRef(0);
@@ -218,12 +371,16 @@ export default function App() {
     customAvatarsRef.current = customAvatarsByUid;
   }, [customAvatarsByUid]);
 
-  // Send not-logged-in user to embedded imchat login & Sign up form on entry (unless guest entered their name)
   useEffect(() => {
-    if (authReady && !user && !imchatSession && (!guestDismissed || !guestName)) {
+    customCoversRef.current = customCoversByUid;
+  }, [customCoversByUid]);
+
+  // Send all users to the Get Started page when visiting the app
+  useEffect(() => {
+    if (authReady && !entryGateDismissed) {
       setShowAuthModal(true);
     }
-  }, [authReady, user, imchatSession, guestDismissed, guestName]);
+  }, [authReady, entryGateDismissed]);
 
   const syncProfileMediaFromImchat = useCallback(
     async (
@@ -236,10 +393,12 @@ export default function App() {
       if (!targetUid && !targetHandle) return;
       try {
         const res = await fetch(
-          `/api/imchat/profile-media?uid=${encodeURIComponent(targetUid)}&handle=${encodeURIComponent(targetHandle)}`
+          apiUrl(
+            `/api/imchat/profile-media?uid=${encodeURIComponent(targetUid)}&handle=${encodeURIComponent(targetHandle)}`
+          )
         );
         if (!res.ok) return;
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           profileImage?: string;
           displayName?: string;
           username?: string;
@@ -253,7 +412,7 @@ export default function App() {
             durationLabel: string;
             soundTitle: string;
           }>;
-        };
+        }>(res);
 
         const customAvatar = customAvatarsRef.current[targetUid];
         const resolvedAvatar = sanitizeMediaUrl(data.profileImage);
@@ -323,7 +482,7 @@ export default function App() {
       );
     }
     if (paramVideoUrl) {
-      void fetch('/api/reels/import-url', {
+      void fetch(apiUrl('/api/reels/import-url'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -331,7 +490,7 @@ export default function App() {
           title: params.get('title') || 'imchat Video',
         }),
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => (r.ok ? parseJsonResponse<{ url?: string; mediaType?: 'video' | 'photo' }>(r) : null))
         .then((data: { url?: string; mediaType?: 'video' | 'photo' } | null) => {
           if (!data?.url) return;
           const targetAuthorId = paramUid || user?.uid || imchatSession?.user.uid || 'imchat_partner';
@@ -377,7 +536,7 @@ export default function App() {
         if (avatar && uid && !customAvatarsRef.current[uid]) {
           setImchatAvatarByUid((prev) => ({ ...prev, [uid]: avatar }));
         }
-        void fetch('/api/imchat/sync-media', {
+        void fetch(apiUrl('/api/imchat/sync-media'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -387,7 +546,9 @@ export default function App() {
             profileImage: avatar,
             videos: Array.isArray(msg.videos) ? msg.videos : [],
           }),
-        }).then(() => syncProfileMediaFromImchat(uid, handle, name, avatar));
+        })
+          .catch(() => {})
+          .then(() => syncProfileMediaFromImchat(uid, handle, name, avatar));
       } else if (msg.type === 'imchat:upload-reel' && typeof msg.videoUrl === 'string') {
         const safeVideo = sanitizeMediaUrl(msg.videoUrl);
         if (!safeVideo) return;
@@ -615,34 +776,74 @@ export default function App() {
     void hydrateUserWorkspace();
   }, [authReady, user]);
 
-  // Combined datasets (deduplicate synced imchat videos & Firestore reels + apply custom camera avatars)
+  // Cleanup local video object URLs on pagehide
+  useEffect(() => {
+    const urls = libraryObjectUrlsRef.current;
+    const onPageHide = () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  const handleToggleProtectReel = useCallback((reelId: string, nextProtected: boolean) => {
+    setProtectedReelsById((prev) => {
+      const updated = { ...prev, [reelId]: nextProtected };
+      try {
+        localStorage.setItem('imchat_reel_protection_v1', JSON.stringify(updated));
+      } catch {
+        // ignore storage errors
+      }
+      return updated;
+    });
+  }, []);
+
+  // Combined datasets (deduplicate local uploads, synced imchat videos & Firestore reels + apply custom camera avatars)
   const allVideos = useMemo(() => {
     const map = new Map<string, VideoItem>();
-    [...userVideos, ...imchatSyncedVideos, ...SHOWCASE_VIDEOS].forEach((v) => {
+    [...localLibraryVideos, ...userVideos, ...imchatSyncedVideos, ...SHOWCASE_VIDEOS].forEach((v) => {
       if (!map.has(v.id)) {
         const av = customAvatarsByUid[v.authorId] || imchatAvatarByUid[v.authorId];
         map.set(v.id, av ? { ...v, authorAvatar: av } : v);
       }
     });
     return Array.from(map.values());
-  }, [userVideos, imchatSyncedVideos, customAvatarsByUid, imchatAvatarByUid]);
+  }, [localLibraryVideos, userVideos, imchatSyncedVideos, customAvatarsByUid, imchatAvatarByUid]);
 
   const allCreators = useMemo(() => {
     const map = new Map<string, CreatorItem>();
     SHOWCASE_CREATORS.forEach((c) => {
       const av = customAvatarsByUid[c.uid] || imchatAvatarByUid[c.uid];
-      map.set(c.uid, av ? { ...c, avatarUrl: av, coverUrl: av } : c);
+      const cov = customCoversByUid[c.uid];
+      map.set(c.uid, {
+        ...c,
+        ...(av ? { avatarUrl: av } : {}),
+        ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
+      });
     });
     userCreators.forEach((c) => {
       const av = customAvatarsByUid[c.uid] || imchatAvatarByUid[c.uid];
-      map.set(c.uid, av ? { ...c, avatarUrl: av, coverUrl: av } : c);
+      const cov = customCoversByUid[c.uid];
+      map.set(c.uid, {
+        ...c,
+        ...(av ? { avatarUrl: av } : {}),
+        ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
+      });
     });
     if (myProfile) {
       const av = customAvatarsByUid[myProfile.uid] || imchatAvatarByUid[myProfile.uid];
-      map.set(myProfile.uid, av ? { ...myProfile, avatarUrl: av, coverUrl: av } : myProfile);
+      const cov = customCoversByUid[myProfile.uid];
+      map.set(myProfile.uid, {
+        ...myProfile,
+        ...(av ? { avatarUrl: av } : {}),
+        ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
+      });
     }
     return Array.from(map.values());
-  }, [userCreators, myProfile, imchatAvatarByUid, customAvatarsByUid]);
+  }, [userCreators, myProfile, imchatAvatarByUid, customAvatarsByUid, customCoversByUid]);
 
   const feedVideos = useMemo(() => {
     const visibleFeed = allVideos.filter(
@@ -718,13 +919,23 @@ export default function App() {
       await signInWithPopup(auth, googleProvider);
       setForceGuestPrompt(false);
       setGuestDismissed(true);
+      setEntryGateDismissed(true);
       setShowAuthModal(false);
       // After user logs in from imchat reels, redirect directly to her reel profile page
       setViewedCreatorId(null);
       setActiveTab('profile');
       showToast('Signed in with Google');
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+        const host = window.location.hostname || 'im-chat-reels-hub.vercel.app';
+        setAuthError(
+          `This domain (${host}) is not authorized in Firebase yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else {
+        setAuthError(rawMsg);
+      }
     } finally {
       setIsSigningIn(false);
     }
@@ -767,6 +978,7 @@ export default function App() {
 
     if (payload.redirectTarget === 'reel_profile') {
       // Login from imchat reels redirects to her reel profile page (not imchat.im)
+      setEntryGateDismissed(true);
       setShowAuthModal(false);
       setViewedCreatorId(null);
       setActiveTab('profile');
@@ -959,7 +1171,7 @@ export default function App() {
 
     setUserVideos((prev) => [createdItem, ...prev]);
 
-    void fetch('/api/imchat/sync-media', {
+    void fetch(apiUrl('/api/imchat/sync-media'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -983,7 +1195,7 @@ export default function App() {
     }).catch(() => {});
 
     if (draft.shareToWeedchat) {
-      await fetch('/api/weedchat/share', {
+      await fetch(apiUrl('/api/weedchat/share'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1107,7 +1319,7 @@ export default function App() {
     setCommentText('');
 
     if (commentAlsoWeedchat) {
-      void fetch('/api/weedchat/share', {
+      void fetch(apiUrl('/api/weedchat/share'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1122,7 +1334,7 @@ export default function App() {
             authorHandle: activeVideo.authorHandle,
           },
         }),
-      });
+      }).catch(() => {});
     }
 
     if (user && user.emailVerified && !activeVideo.isShowcase) {
@@ -1164,14 +1376,21 @@ export default function App() {
     });
 
     setImchatAvatarByUid((prev) => ({ ...prev, [effectiveUid]: nextUrl }));
+    const existingCustomCover = customCoversRef.current[effectiveUid];
     setMyProfile((prev) =>
       prev && prev.uid === effectiveUid
-        ? { ...prev, avatarUrl: nextUrl, coverUrl: nextUrl }
+        ? { ...prev, avatarUrl: nextUrl, coverUrl: existingCustomCover || prev.coverUrl || nextUrl }
         : prev
     );
     setUserCreators((prev) =>
       prev.map((c) =>
-        c.uid === effectiveUid ? { ...c, avatarUrl: nextUrl, coverUrl: nextUrl } : c
+        c.uid === effectiveUid
+          ? {
+              ...c,
+              avatarUrl: nextUrl,
+              coverUrl: customCoversRef.current[effectiveUid] || c.coverUrl || nextUrl,
+            }
+          : c
       )
     );
     setUserVideos((prev) =>
@@ -1180,7 +1399,13 @@ export default function App() {
       )
     );
 
-    if (user && user.emailVerified && effectiveUid === user.uid) {
+    if (
+      user &&
+      user.emailVerified &&
+      effectiveUid === user.uid &&
+      !nextUrl.startsWith('data:') &&
+      nextUrl.length <= 1000
+    ) {
       try {
         await updateDoc(doc(db, 'users', user.uid), {
           profileImage: nextUrl,
@@ -1193,7 +1418,7 @@ export default function App() {
 
     if (effectiveUid !== 'guest_profile') {
       const targetCreator = allCreators.find((c) => c.uid === effectiveUid);
-      void fetch('/api/imchat/sync-media', {
+      void fetch(apiUrl('/api/imchat/sync-media'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1210,32 +1435,87 @@ export default function App() {
     return nextUrl;
   };
 
-  const handleSaveProfile = async (
-    displayName: string,
-    _handle: string,
-    bio: string,
-    profileImage?: string
-  ) => {
-    const activeUid = user?.uid || imchatSession?.user.uid;
-    if (!activeUid) {
-      const validGuest = sanitizeGuestName(displayName);
-      if (!validGuest) {
-        showToast('Please enter your real name (no @guest username).');
-        return;
+  const handleUploadCover = async (file: File, targetUid: string): Promise<string> => {
+    const nextUrl = await uploadProfileAvatarImage(file);
+    const effectiveUid = targetUid || user?.uid || imchatSession?.user.uid || 'local_user';
+
+    setCustomCoversByUid((prev) => {
+      const updated = { ...prev, [effectiveUid]: nextUrl };
+      if (!user && !imchatSession) {
+        updated.local_user = nextUrl;
+        updated.guest_profile = nextUrl;
       }
-      const nextBio = bio.trim().slice(0, 240);
-      setGuestName(validGuest);
-      setGuestBio(nextBio);
+      customCoversRef.current = updated;
       try {
-        localStorage.setItem('imchat_reels_guest_name', validGuest);
-        localStorage.setItem('imchat_reels_guest_bio', nextBio);
+        localStorage.setItem('imchat_custom_covers_v1', JSON.stringify(updated));
       } catch {
         // ignore storage errors
       }
-      const cleanAvatar = sanitizeMediaUrl(profileImage);
+      return updated;
+    });
+
+    setMyProfile((prev) =>
+      prev && prev.uid === effectiveUid ? { ...prev, coverUrl: nextUrl } : prev
+    );
+    setUserCreators((prev) =>
+      prev.map((c) => (c.uid === effectiveUid ? { ...c, coverUrl: nextUrl } : c))
+    );
+
+    showToast('Profile cover updated');
+    return nextUrl;
+  };
+
+  const handleSaveProfile = async (payload: ProfileSavePayload) => {
+    const cleanName = payload.displayName.trim().slice(0, 60) || 'User';
+    const rawHandle = payload.handle.trim();
+    const pair = normalizeUsernamePair(
+      rawHandle || myProfile?.handle || localUserMeta.handle || cleanName,
+      'user'
+    );
+    const nextHandle = rawHandle
+      ? pair.username
+      : myProfile?.handle || localUserMeta.handle || pair.username;
+    const cleanBio = payload.bio.trim().slice(0, 240);
+    const cleanEmail = (payload.email ?? localUserMeta.email ?? user?.email ?? '').trim().slice(0, 200);
+    const cleanLocation = (payload.location ?? localUserMeta.location ?? '').trim().slice(0, 80);
+    const cleanZip = (payload.zipCode ?? localUserMeta.zipCode ?? '').trim().slice(0, 20);
+
+    const updatedMeta: LocalUserMeta = {
+      displayName: cleanName,
+      handle: nextHandle,
+      email: cleanEmail,
+      location: cleanLocation,
+      zipCode: cleanZip,
+      bio: cleanBio,
+    };
+    setLocalUserMeta(updatedMeta);
+    saveLocalUserMeta(updatedMeta);
+
+    setGuestName(cleanName);
+    setGuestBio(cleanBio);
+    setGuestDismissed(true);
+    try {
+      localStorage.setItem('imchat_reels_guest_name', cleanName);
+      localStorage.setItem('imchat_reels_guest_bio', cleanBio);
+    } catch {
+      // ignore storage errors
+    }
+
+    const activeUid = user?.uid || imchatSession?.user.uid;
+    const cleanAvatar =
+      sanitizeMediaUrl(payload.profileImage) ||
+      (activeUid ? customAvatarsRef.current[activeUid] : customAvatarsRef.current['local_user']) ||
+      myProfile?.avatarUrl ||
+      '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
+    if (!activeUid) {
       if (cleanAvatar) {
         setCustomAvatarsByUid((prev) => {
-          const updated = { ...prev, guest_profile: cleanAvatar };
+          const updated = {
+            ...prev,
+            local_user: cleanAvatar,
+            guest_profile: cleanAvatar,
+          };
           customAvatarsRef.current = updated;
           try {
             localStorage.setItem('imchat_custom_avatars_v1', JSON.stringify(updated));
@@ -1244,24 +1524,121 @@ export default function App() {
           }
           return updated;
         });
-        setImchatAvatarByUid((prev) => ({ ...prev, guest_profile: cleanAvatar }));
+        setImchatAvatarByUid((prev) => ({
+          ...prev,
+          local_user: cleanAvatar,
+          guest_profile: cleanAvatar,
+        }));
       }
-      showToast('Guest profile updated');
+      showToast('Profile saved');
       return;
     }
 
-    if (!myProfile) return;
-    const cleanAvatar = sanitizeMediaUrl(profileImage) || myProfile.avatarUrl;
-    const next: CreatorItem = {
-      ...myProfile,
-      displayName: displayName.trim().slice(0, 60) || myProfile.displayName,
-      bio: bio.trim().slice(0, 240),
+    let finalHandle = nextHandle;
+    let finalName = cleanName;
+
+    if (user && user.emailVerified) {
+      const updated = await updateUserProfileWithHandle({
+        uid: user.uid,
+        displayName: cleanName,
+        handle: nextHandle,
+        currentHandle: myProfile?.handle || nextHandle,
+        bio: cleanBio,
+        profileImage: cleanAvatar,
+      });
+      finalHandle = updated.username;
+      finalName = updated.displayName;
+      if (updated.username !== updatedMeta.handle) {
+        const syncedMeta = { ...updatedMeta, handle: updated.username };
+        setLocalUserMeta(syncedMeta);
+        saveLocalUserMeta(syncedMeta);
+      }
+      if (cleanEmail && cleanEmail !== (user.email || '')) {
+        try {
+          await setDoc(
+            doc(db, 'users', user.uid, 'private', 'settings'),
+            {
+              uid: user.uid,
+              email: cleanEmail,
+              weedchatAppUrl: weedchatConfig.weedchatAppUrl.slice(0, 500),
+              weedchatChannel: weedchatConfig.weedchatChannel.slice(0, 80),
+              weedchatHandle: finalHandle.slice(0, 80),
+              autoShareToWeedchat: weedchatConfig.autoShareToWeedchat,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch {
+          // Non-fatal if private settings doc is unavailable
+        }
+      }
+    }
+
+    const baseProfile: CreatorItem = myProfile || {
+      uid: activeUid,
+      handle: finalHandle,
+      displayName: finalName,
+      category: 'User',
+      bio: cleanBio,
       avatarUrl: cleanAvatar,
       coverUrl: cleanAvatar,
+      followersCount: 0,
+      followingCount: followedIds.size,
+      likesCount: likedIds.size,
     };
+
+    const preservedCover =
+      customCoversRef.current[activeUid] ||
+      baseProfile.coverUrl ||
+      cleanAvatar;
+
+    const next: CreatorItem = {
+      ...baseProfile,
+      displayName: finalName,
+      handle: finalHandle,
+      bio: cleanBio,
+      email: cleanEmail,
+      location: cleanLocation,
+      zipCode: cleanZip,
+      category: baseProfile.category === 'Guest' ? 'User' : baseProfile.category || 'User',
+      avatarUrl: cleanAvatar,
+      coverUrl: preservedCover,
+    };
+
     setMyProfile(next);
     setImchatAvatarByUid((prev) => ({ ...prev, [activeUid]: cleanAvatar }));
-    if (cleanAvatar !== myProfile.avatarUrl) {
+    setUserCreators((prev) =>
+      prev.map((c) => (c.uid === activeUid ? { ...c, ...next } : c))
+    );
+    setUserVideos((prev) =>
+      prev.map((v) =>
+        v.authorId === activeUid
+          ? {
+              ...v,
+              authorName: finalName,
+              authorHandle: finalHandle,
+              authorAvatar: cleanAvatar,
+            }
+          : v
+      )
+    );
+    setImchatSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            user: {
+              ...prev.user,
+              displayName: finalName,
+              username: finalHandle,
+              email: cleanEmail || prev.user.email,
+              bio: cleanBio,
+              profileImage: cleanAvatar,
+            },
+          }
+        : prev
+    );
+
+    if (cleanAvatar !== baseProfile.avatarUrl) {
       setCustomAvatarsByUid((prev) => {
         const updated = { ...prev, [activeUid]: cleanAvatar };
         customAvatarsRef.current = updated;
@@ -1274,32 +1651,19 @@ export default function App() {
       });
     }
 
-    if (user && user.emailVerified) {
-      try {
-        await updateDoc(doc(db, 'users', user.uid), {
-          displayName: next.displayName,
-          profileImage: cleanAvatar,
-          bio: next.bio,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
-      }
-    }
-
-    void fetch('/api/imchat/sync-media', {
+    void fetch(apiUrl('/api/imchat/sync-media'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         uid: activeUid,
-        username: next.handle,
-        displayName: next.displayName,
+        username: finalHandle,
+        displayName: finalName,
         profileImage: cleanAvatar,
         videos: [],
       }),
     }).catch(() => {});
 
-    showToast('Profile updated');
+    showToast('Profile saved');
   };
 
   const handleJumpToVideo = (videoId: string) => {
@@ -1322,32 +1686,62 @@ export default function App() {
   const authenticatedUid = user?.uid || imchatSession?.user.uid || null;
   const isAdmin = isAdminUser(user?.email, user?.emailVerified);
 
-  // Profile target resolution
+  // Profile target resolution — always identify users as Users with their chosen name & handle
   const activeProfileCreator: CreatorItem = useMemo(() => {
     if (viewedCreatorId) {
       const found =
         allCreators.find((c) => c.uid === viewedCreatorId) || SHOWCASE_CREATORS[0];
       const av = customAvatarsByUid[found.uid] || imchatAvatarByUid[found.uid];
-      return av ? { ...found, avatarUrl: av, coverUrl: av } : found;
+      const cov = customCoversByUid[found.uid];
+      return {
+        ...found,
+        ...(av ? { avatarUrl: av } : {}),
+        ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
+      };
     }
     if (myProfile) {
       const av = customAvatarsByUid[myProfile.uid] || imchatAvatarByUid[myProfile.uid];
-      return av ? { ...myProfile, avatarUrl: av, coverUrl: av } : myProfile;
+      const cov = customCoversByUid[myProfile.uid];
+      return {
+        ...myProfile,
+        displayName: localUserMeta.displayName || myProfile.displayName,
+        handle: localUserMeta.handle || myProfile.handle,
+        email: localUserMeta.email || myProfile.email || user?.email || imchatSession?.user.email || '',
+        location: localUserMeta.location || myProfile.location || '',
+        zipCode: localUserMeta.zipCode || myProfile.zipCode || '',
+        bio: localUserMeta.bio || myProfile.bio,
+        category: myProfile.category === 'Guest' ? 'User' : myProfile.category || 'User',
+        ...(av ? { avatarUrl: av } : {}),
+        ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
+      };
     }
-    const guestAvatar =
+    const localAvatar =
+      customAvatarsByUid['local_user'] ||
       customAvatarsByUid['guest_profile'] ||
+      imchatAvatarByUid['local_user'] ||
       imchatAvatarByUid['guest_profile'] ||
       '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+    const localCover =
+      customCoversByUid['local_user'] ||
+      customCoversByUid['guest_profile'] ||
+      localAvatar;
+    const resolvedName = localUserMeta.displayName || guestName || 'User';
+    const resolvedHandle =
+      localUserMeta.handle ||
+      (resolvedName !== 'User'
+        ? normalizeUsernamePair(resolvedName, 'user').username
+        : '@user');
     return {
-      uid: 'guest_profile',
-      handle: '',
-      displayName: guestName || 'Guest',
-      category: 'Guest',
-      bio:
-        guestBio ||
-        'Identified by name on imchat reels. Tap the camera icon to upload your own profile photo.',
-      avatarUrl: guestAvatar,
-      coverUrl: guestAvatar,
+      uid: 'local_user',
+      handle: resolvedHandle,
+      displayName: resolvedName,
+      category: 'User',
+      bio: localUserMeta.bio || guestBio || '',
+      email: localUserMeta.email || '',
+      location: localUserMeta.location || '',
+      zipCode: localUserMeta.zipCode || '',
+      avatarUrl: localAvatar,
+      coverUrl: localCover,
       followersCount: 0,
       followingCount: followedIds.size,
       likesCount: likedIds.size,
@@ -1357,7 +1751,11 @@ export default function App() {
     allCreators,
     myProfile,
     customAvatarsByUid,
+    customCoversByUid,
     imchatAvatarByUid,
+    localUserMeta,
+    user?.email,
+    imchatSession?.user.email,
     guestName,
     guestBio,
     followedIds.size,
@@ -1367,24 +1765,24 @@ export default function App() {
   const isViewingOwnProfile =
     !viewedCreatorId || (Boolean(authenticatedUid) && viewedCreatorId === authenticatedUid);
 
-  // When viewing a creator profile, fetch their latest imchat avatar & media videos
+  // When switching to a different creator profile, fetch their latest imchat avatar & media videos
   useEffect(() => {
     if (activeTab !== 'profile') return;
-    if (!activeProfileCreator.uid || activeProfileCreator.uid === 'guest_profile') return;
+    if (
+      !activeProfileCreator.uid ||
+      activeProfileCreator.uid === 'guest_profile' ||
+      activeProfileCreator.uid === 'local_user'
+    ) {
+      return;
+    }
     void syncProfileMediaFromImchat(
       activeProfileCreator.uid,
       activeProfileCreator.handle,
       activeProfileCreator.displayName,
       activeProfileCreator.avatarUrl
     );
-  }, [
-    activeTab,
-    activeProfileCreator.uid,
-    activeProfileCreator.handle,
-    activeProfileCreator.displayName,
-    activeProfileCreator.avatarUrl,
-    syncProfileMediaFromImchat,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeProfileCreator.uid]);
 
   const profileVideos = useMemo(
     () =>
@@ -1426,9 +1824,9 @@ export default function App() {
   const activeComments = activeVideo ? commentsByVideo[activeVideo.id] || [] : [];
 
   return (
-    <div className="min-h-screen bg-[#09090D] text-white flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-white dark:bg-[#09090D] text-slate-900 dark:text-white flex flex-col lg:flex-row transition-colors duration-200">
       {/* Desktop Left Navigation Rail */}
-      <aside className="hidden lg:flex w-64 shrink-0 flex-col justify-between border-r border-white/10 bg-[#0D0D13] p-5 sticky top-0 h-screen">
+      <aside className="hidden lg:flex w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D0D13] p-5 sticky top-0 h-screen">
         <div className="space-y-6">
           <div className="flex items-center justify-between px-2">
             <button
@@ -1437,7 +1835,7 @@ export default function App() {
                 setActiveTab('home');
                 setFeedFilter('trending');
               }}
-              className="font-display text-xl font-extrabold tracking-tight text-white flex items-center gap-2.5"
+              className="font-display text-xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5"
             >
               <span className="w-8 h-8 rounded-xl bg-[#9B1FE8] flex items-center justify-center text-white shadow-lg shadow-[#9B1FE8]/30">
                 <Play className="w-4 h-4 fill-white translate-x-0.5" />
@@ -1448,6 +1846,7 @@ export default function App() {
 
           <nav className="space-y-1">
             {[
+              { id: 'library' as const, label: 'Reels Library', icon: Film },
               { id: 'home' as const, label: 'For You Feed', icon: Home },
               { id: 'trending' as const, label: 'Trending Creators', icon: Flame },
               { id: 'following' as const, label: 'Following', icon: Users },
@@ -1473,11 +1872,11 @@ export default function App() {
                   }}
                   className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-semibold transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-[#9B1FE8]/18 text-white border border-[#9B1FE8]/40'
-                      : 'text-white/65 hover:text-white hover:bg-white/5 border border-transparent'
+                      ? 'bg-[#9B1FE8]/12 dark:bg-[#9B1FE8]/18 text-[#7C3AED] dark:text-white border border-[#9B1FE8]/30 dark:border-[#9B1FE8]/40'
+                      : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/5 border border-transparent'
                   }`}
                 >
-                  <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-[#D946EF]' : ''}`} />
+                  <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-[#9B1FE8] dark:text-[#D946EF]' : ''}`} />
                   <span>{label}</span>
                 </button>
               );
@@ -1492,11 +1891,11 @@ export default function App() {
               }}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'home' && feedFilter === 'live'
-                  ? 'bg-[#9B1FE8]/18 text-white border border-[#9B1FE8]/40'
-                  : 'text-white/65 hover:text-white hover:bg-white/5 border border-transparent'
+                  ? 'bg-[#9B1FE8]/12 dark:bg-[#9B1FE8]/18 text-[#7C3AED] dark:text-white border border-[#9B1FE8]/30 dark:border-[#9B1FE8]/40'
+                  : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/5 border border-transparent'
               }`}
             >
-              <Radio className="w-5 h-5 shrink-0 text-[#E040FB]" />
+              <Radio className="w-5 h-5 shrink-0 text-[#9B1FE8] dark:text-[#E040FB]" />
               <span>Live Stages</span>
             </button>
 
@@ -1506,11 +1905,11 @@ export default function App() {
                 onClick={() => setActiveTab('admin')}
                 className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'admin'
-                    ? 'bg-[#9B1FE8]/18 text-white border border-[#9B1FE8]/40'
-                    : 'text-white/65 hover:text-white hover:bg-white/5 border border-transparent'
+                    ? 'bg-[#9B1FE8]/12 dark:bg-[#9B1FE8]/18 text-[#7C3AED] dark:text-white border border-[#9B1FE8]/30 dark:border-[#9B1FE8]/40'
+                    : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/5 border border-transparent'
                 }`}
               >
-                <ShieldAlert className="w-5 h-5 shrink-0 text-[#D946EF]" />
+                <ShieldAlert className="w-5 h-5 shrink-0 text-[#9B1FE8] dark:text-[#D946EF]" />
                 <span>Media Admin</span>
               </button>
             )}
@@ -1519,21 +1918,25 @@ export default function App() {
 
         {/* Bottom imchat.im Message & Account Quick Card */}
         <div className="space-y-3">
-          <a
-            href={buildImchatMessageUrl({
-              baseUrl: weedchatConfig.weedchatAppUrl,
-              recipientHandle: activeVideo?.authorHandle,
-              recipientName: activeVideo?.authorName,
-              videoId: activeVideo?.id,
-              videoTitle: activeVideo?.title,
-            })}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() =>
+              openMessagesPage(
+                activeVideo
+                  ? {
+                      name: activeVideo.authorName,
+                      handle: activeVideo.authorHandle,
+                      avatarUrl: activeVideo.authorAvatar,
+                      video: activeVideo,
+                    }
+                  : undefined
+              )
+            }
             className="w-full py-2.5 px-4 rounded-2xl bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#9B1FE8]/25"
           >
             <MessageSquareText className="w-4 h-4" />
-            <span>Message on imchat.im</span>
-          </a>
+            <span>Message</span>
+          </button>
 
           <button
             type="button"
@@ -1541,18 +1944,18 @@ export default function App() {
               setDrawerTab('weedchat');
               setMobileSheetOpen(true);
             }}
-            className="w-full rounded-2xl bg-[#161620] hover:bg-[#1D1D2A] border border-white/10 p-3.5 text-left transition-colors"
+            className="w-full rounded-2xl bg-white dark:bg-[#161620] hover:bg-slate-100 dark:hover:bg-[#1D1D2A] border border-slate-200 dark:border-white/10 p-3.5 text-left transition-colors"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-white flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#D946EF]" />
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#9B1FE8] dark:text-[#D946EF]" />
                 <span>imchat Messages</span>
               </span>
-              <span className="text-[11px] font-semibold text-[#D946EF]">
+              <span className="text-[11px] font-semibold text-[#9B1FE8] dark:text-[#D946EF]">
                 {weedchatConfig.weedchatAppUrl ? 'Linked' : 'Connect'}
               </span>
             </div>
-            <p className="text-[11px] text-white/55 mt-1 truncate">
+            <p className="text-[11px] text-slate-500 dark:text-white/55 mt-1 truncate">
               {weedchatConfig.weedchatAppUrl || DEFAULT_IMCHAT_URL}
             </p>
           </button>
@@ -1565,32 +1968,34 @@ export default function App() {
                   setViewedCreatorId(null);
                   setActiveTab('profile');
                 }}
-                className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 transition-colors text-left"
+                className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-slate-200/70 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 transition-colors text-left"
               >
                 <MediaThumb
                   src={
                     (isGuestSession
-                      ? customAvatarsByUid['guest_profile']
+                      ? customAvatarsByUid['local_user'] || customAvatarsByUid['guest_profile']
                       : myProfile?.avatarUrl) ||
                     '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
                   }
                   alt={
-                    (isGuestSession ? guestName : myProfile?.displayName) || 'Profile'
+                    (isGuestSession ? localUserMeta.displayName || guestName : myProfile?.displayName) || 'Profile'
                   }
                   className="w-10 h-10 rounded-full object-cover shrink-0"
                 />
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-white truncate">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                     {isGuestSession
-                      ? guestName
-                      : myProfile?.displayName ||
+                      ? localUserMeta.displayName || guestName
+                      : localUserMeta.displayName ||
+                        myProfile?.displayName ||
                         user?.displayName ||
                         imchatSession?.user.displayName}
                   </p>
-                  <p className="text-[11px] text-white/55 truncate">
-                    {isGuestSession
-                      ? 'Guest · Identified by name'
-                      : myProfile?.handle || imchatSession?.user.username || '@creator'}
+                  <p className="text-[11px] text-slate-500 dark:text-white/55 truncate">
+                    {localUserMeta.handle ||
+                      myProfile?.handle ||
+                      imchatSession?.user.username ||
+                      '@user'}
                   </p>
                 </div>
               </button>
@@ -1601,7 +2006,7 @@ export default function App() {
                     setForceGuestPrompt(false);
                     setShowAuthModal(true);
                   }}
-                  className="w-full py-2 rounded-full bg-white/8 hover:bg-white/14 text-xs font-semibold text-white/85 transition-colors"
+                  className="w-full py-2 rounded-full bg-slate-200/80 dark:bg-white/8 hover:bg-slate-300/70 dark:hover:bg-white/14 text-xs font-semibold text-slate-800 dark:text-white/85 transition-colors"
                 >
                   Log in / Sign up
                 </button>
@@ -1626,7 +2031,7 @@ export default function App() {
       <main className="flex-1 min-w-0 flex flex-col relative">
         {/* Mobile Top Bar for Subviews or Home Feed Filter Tabs */}
         {activeTab === 'home' ? (
-          <header className="fixed lg:sticky top-0 inset-x-0 z-30 flex items-center justify-between gap-3 px-4 py-3 lg:py-3.5 bg-gradient-to-b from-black/75 via-black/35 to-transparent lg:bg-[#09090D]/90 lg:border-b lg:border-white/8 lg:backdrop-blur-md">
+          <header className="fixed lg:sticky top-0 inset-x-0 z-30 flex items-center justify-between gap-3 px-4 py-3 lg:py-3.5 bg-gradient-to-b from-black/75 via-black/35 to-transparent lg:bg-white/95 lg:dark:bg-[#09090D]/90 lg:bg-none lg:border-b lg:border-slate-200 lg:dark:border-white/8 lg:backdrop-blur-md">
             <span className="font-display text-sm font-bold text-white whitespace-nowrap shrink-0 lg:hidden">
               imchat reels
             </span>
@@ -1648,8 +2053,8 @@ export default function App() {
                   }}
                   className={`pb-1 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors ${
                     feedFilter === tab.id
-                      ? 'text-white border-[#9B1FE8]'
-                      : 'text-white/60 border-transparent hover:text-white'
+                      ? 'text-white lg:text-slate-900 lg:dark:text-white border-[#9B1FE8]'
+                      : 'text-white/65 lg:text-slate-500 lg:dark:text-white/60 border-transparent hover:text-white lg:hover:text-slate-900 lg:dark:hover:text-white'
                   }`}
                 >
                   {tab.label}
@@ -1669,9 +2074,11 @@ export default function App() {
               </button>
             )}
           </header>
-        ) : (
-          <header className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[#09090D]/90 backdrop-blur-md border-b border-white/10 lg:hidden">
-            <span className="font-display text-base font-bold text-white">imchat reels</span>
+        ) : activeTab === 'messages' ? null : (
+          <header className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-white/95 dark:bg-[#09090D]/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 lg:hidden">
+            <span className="font-display text-base font-bold text-slate-900 dark:text-white">
+              {activeTab === 'profile' ? 'imchat' : 'imchat reels'}
+            </span>
             <div className="flex items-center gap-2">
               {isAdmin && (
                 <button
@@ -1680,26 +2087,34 @@ export default function App() {
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 ${
                     activeTab === 'admin'
                       ? 'bg-[#9B1FE8] text-white'
-                      : 'bg-white/10 text-white'
+                      : 'bg-slate-100 dark:bg-white/10 text-slate-800 dark:text-white'
                   }`}
                 >
-                  <ShieldAlert className="w-3.5 h-3.5 text-[#E040FB]" />
+                  <ShieldAlert className="w-3.5 h-3.5 text-[#9B1FE8] dark:text-[#E040FB]" />
                   <span>Admin</span>
                 </button>
               )}
-              <a
-                href={buildImchatMessageUrl({
-                  baseUrl: weedchatConfig.weedchatAppUrl,
-                  recipientHandle: activeVideo?.authorHandle,
-                  recipientName: activeVideo?.authorName,
-                })}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 rounded-full bg-white/10 text-xs font-semibold text-white flex items-center gap-1.5"
-              >
-                <MessageSquareText className="w-3.5 h-3.5 text-[#D946EF]" />
-                <span>Message</span>
-              </a>
+              {activeTab !== 'profile' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMessagesPage(
+                      activeVideo
+                        ? {
+                            name: activeVideo.authorName,
+                            handle: activeVideo.authorHandle,
+                            avatarUrl: activeVideo.authorAvatar,
+                            video: activeVideo,
+                          }
+                        : undefined
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-white/10 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5"
+                >
+                  <MessageSquareText className="w-3.5 h-3.5 text-[#9B1FE8] dark:text-[#D946EF]" />
+                  <span>Message</span>
+                </button>
+              )}
               {!isAuthenticated && (
                 <button
                   type="button"
@@ -1714,6 +2129,94 @@ export default function App() {
               )}
             </div>
           </header>
+        )}
+
+        {/* Screen 0: Editorial Creator Reels Library */}
+        {activeTab === 'library' && (
+          <ReelsLibrary
+            videos={allVideos}
+            creators={allCreators}
+            currentUserId={authenticatedUid || 'local_user'}
+            currentUserName={activeProfileCreator.displayName}
+            currentUserHandle={activeProfileCreator.handle}
+            likedIds={likedIds}
+            protectedMap={protectedReelsById}
+            onToggleLike={handleToggleLike}
+            onToggleProtect={handleToggleProtectReel}
+            onUploadReel={(input: LibraryUploadInput) => {
+              libraryObjectUrlsRef.current.add(input.objectUrl);
+              const id = `local_reel_${Date.now()}`;
+              const authorId = authenticatedUid || 'local_user';
+              const newItem: VideoItem = {
+                id,
+                authorId,
+                authorHandle: activeProfileCreator.handle || '@user',
+                authorName: activeProfileCreator.displayName || 'User',
+                authorAvatar: activeProfileCreator.avatarUrl,
+                title: input.title,
+                caption: 'Uploaded to imchat reels library.',
+                mediaUrl: input.objectUrl,
+                thumbnailUrl: '',
+                visibility: 'public',
+                mediaType: 'video',
+                postMode: 'post',
+                soundTitle: 'Original Sound',
+                durationLabel: input.durationLabel,
+                effectName: 'Natural',
+                isPublic: true,
+                likesCount: 0,
+                commentsCount: 0,
+                sharesCount: 0,
+                category: 'Community',
+                isShowcase: false,
+              };
+              setLocalLibraryVideos((prev) => [newItem, ...prev]);
+              handleToggleProtectReel(id, input.isProtected);
+              showToast('Published! Your reel is now listed in All reels.');
+            }}
+            onDeleteReel={async (reel) => {
+              const isProtected = Object.prototype.hasOwnProperty.call(protectedReelsById, reel.id)
+                ? Boolean(protectedReelsById[reel.id])
+                : true;
+              if (isProtected) {
+                showToast('Deletion blocked. Turn off protection before deleting your reel.');
+                return;
+              }
+              if (reel.mediaUrl.startsWith('blob:')) {
+                URL.revokeObjectURL(reel.mediaUrl);
+                libraryObjectUrlsRef.current.delete(reel.mediaUrl);
+              }
+              setLocalLibraryVideos((prev) => prev.filter((v) => v.id !== reel.id));
+              setUserVideos((prev) => prev.filter((v) => v.id !== reel.id));
+              setImchatSyncedVideos((prev) => prev.filter((v) => v.id !== reel.id));
+
+              if (
+                !reel.isShowcase &&
+                !reel.id.startsWith('local_reel_') &&
+                user &&
+                user.emailVerified &&
+                (reel.authorId === user.uid || isAdmin)
+              ) {
+                try {
+                  await deleteDoc(doc(db, 'reels', reel.id));
+                } catch (err) {
+                  handleFirestoreError(err, OperationType.DELETE, `reels/${reel.id}`);
+                }
+              }
+              showToast('Reel deleted from the library.');
+            }}
+            onOpenInFeed={(videoId) => {
+              if (videoId) {
+                handleJumpToVideo(videoId);
+              } else {
+                setActiveTab('home');
+              }
+            }}
+            onOpenMessages={(recipient) => openMessagesPage(recipient)}
+            onOpenCreator={openCreatorProfile}
+            onOpenCreateStudio={() => setActiveTab('create')}
+            onToast={showToast}
+          />
         )}
 
         {/* Screen 1: Vertical Short Video Feed */}
@@ -1781,10 +2284,10 @@ export default function App() {
         {activeTab === 'trending' && (
           <div className="w-full max-w-5xl mx-auto px-4 pt-6 pb-24 lg:pb-10 space-y-6">
             <div className="text-center space-y-1.5">
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
                 Trending creators
               </h1>
-              <p className="text-sm text-white/60">
+              <p className="text-sm text-slate-600 dark:text-white/60">
                 Follow an account and see their latest videos here
               </p>
             </div>
@@ -1795,7 +2298,7 @@ export default function App() {
                 return (
                   <div
                     key={creator.uid}
-                    className="relative aspect-[3/4] rounded-[28px] overflow-hidden bg-[#14141B] border border-white/10 group"
+                    className="relative aspect-[3/4] rounded-[28px] overflow-hidden bg-slate-200 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 group"
                   >
                     <button
                       type="button"
@@ -1849,19 +2352,20 @@ export default function App() {
                           <span>{isFollowing ? 'Following' : 'Follow'}</span>
                         </button>
 
-                        <a
-                          href={buildImchatMessageUrl({
-                            baseUrl: weedchatConfig.weedchatAppUrl,
-                            recipientHandle: creator.handle,
-                            recipientName: creator.displayName,
-                          })}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openMessagesPage({
+                              name: creator.displayName,
+                              handle: creator.handle,
+                              avatarUrl: creator.avatarUrl,
+                            })
+                          }
                           className="px-4 py-2 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                         >
                           <MessageSquareText className="w-3.5 h-3.5 text-[#E040FB]" />
                           <span>Message</span>
-                        </a>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1876,8 +2380,8 @@ export default function App() {
           <div className="w-full max-w-3xl mx-auto px-4 pt-6 pb-24 lg:pb-10 space-y-5">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h1 className="font-display text-2xl font-bold text-white">Following</h1>
-                <p className="text-xs text-white/60 mt-0.5 tabular-nums">
+                <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">Following</h1>
+                <p className="text-xs text-slate-600 dark:text-white/60 mt-0.5 tabular-nums">
                   {followedIds.size} creators followed
                 </p>
               </div>
@@ -1894,13 +2398,13 @@ export default function App() {
               </button>
             </div>
 
-            <div className="divide-y divide-white/8 bg-[#14141B] border border-white/10 rounded-3xl overflow-hidden">
+            <div className="divide-y divide-slate-200 dark:divide-white/8 bg-white dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl overflow-hidden shadow-sm dark:shadow-none">
               {allCreators.map((creator) => {
                 const isFollowing = followedIds.has(creator.uid);
                 return (
                   <div
                     key={creator.uid}
-                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-white/[0.03] transition-colors"
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-slate-50 dark:hover:bg-white/[0.03] transition-colors"
                   >
                     <button
                       type="button"
@@ -1910,13 +2414,13 @@ export default function App() {
                       <MediaThumb
                         src={creator.avatarUrl}
                         alt={creator.displayName}
-                        className="w-12 h-12 rounded-full object-cover shrink-0 border border-white/15"
+                        className="w-12 h-12 rounded-full object-cover shrink-0 border border-slate-200 dark:border-white/15"
                       />
                       <div className="min-w-0">
-                        <p className="font-display text-sm font-bold text-white truncate">
+                        <p className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
                           {creator.displayName}
                         </p>
-                        <p className="text-xs text-white/60 truncate tabular-nums">
+                        <p className="text-xs text-slate-500 dark:text-white/60 truncate tabular-nums">
                           {creator.handle ? (
                             <>
                               {creator.handle} <span aria-hidden="true">·</span>{' '}
@@ -1928,27 +2432,28 @@ export default function App() {
                     </button>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <a
-                        href={buildImchatMessageUrl({
-                          baseUrl: weedchatConfig.weedchatAppUrl,
-                          recipientHandle: creator.handle,
-                          recipientName: creator.displayName,
-                        })}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={`Message ${creator.displayName} on imchat.im`}
-                        className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openMessagesPage({
+                            name: creator.displayName,
+                            handle: creator.handle,
+                            avatarUrl: creator.avatarUrl,
+                          })
+                        }
+                        aria-label={`Message ${creator.displayName}`}
+                        className="px-3.5 py-2 rounded-full bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-900 dark:text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                       >
-                        <MessageSquareText className="w-3.5 h-3.5 text-[#D946EF]" />
+                        <MessageSquareText className="w-3.5 h-3.5 text-[#9B1FE8] dark:text-[#D946EF]" />
                         <span>Message</span>
-                      </a>
+                      </button>
 
                       <button
                         type="button"
                         onClick={() => handleToggleFollow(creator.uid, creator.handle)}
                         className={`min-w-[92px] px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                           isFollowing
-                            ? 'bg-[#252531] text-white/90 hover:bg-[#313140]'
+                            ? 'bg-slate-200 dark:bg-[#252531] text-slate-800 dark:text-white/90 hover:bg-slate-300 dark:hover:bg-[#313140]'
                             : 'bg-[#9B1FE8] text-white hover:bg-[#AD38F5]'
                         }`}
                       >
@@ -1966,13 +2471,13 @@ export default function App() {
         {activeTab === 'search' && (
           <div className="w-full max-w-5xl mx-auto px-4 pt-6 pb-24 lg:pb-10 space-y-5">
             <div className="relative">
-              <Search className="w-4 h-4 text-white/45 absolute left-4 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-slate-400 dark:text-white/45 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search creators, reels, sounds, or handles..."
-                className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-[#14141B] border border-white/10 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+                className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
 
@@ -1985,7 +2490,7 @@ export default function App() {
                   className={`px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     searchCategory === cat
                       ? 'bg-[#9B1FE8] text-white'
-                      : 'bg-[#14141B] text-white/70 border border-white/10 hover:text-white'
+                      : 'bg-slate-100 dark:bg-[#14141B] text-slate-700 dark:text-white/70 border border-slate-200 dark:border-white/10 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {cat}
@@ -1994,7 +2499,7 @@ export default function App() {
             </div>
 
             {filteredSearchVideos.length === 0 ? (
-              <div className="py-16 text-center text-sm text-white/50">
+              <div className="py-16 text-center text-sm text-slate-500 dark:text-white/50">
                 No reels match "{searchQuery}".
               </div>
             ) : (
@@ -2004,7 +2509,7 @@ export default function App() {
                     key={vid.id}
                     type="button"
                     onClick={() => handleJumpToVideo(vid.id)}
-                    className="group relative aspect-[9/16] rounded-2xl overflow-hidden bg-[#14141B] border border-white/10 text-left"
+                    className="group relative aspect-[9/16] rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-left"
                   >
                     {vid.mediaType === 'video' ? (
                       <video
@@ -2052,10 +2557,10 @@ export default function App() {
             creator={activeProfileCreator}
             isOwnProfile={isViewingOwnProfile}
             isSignedIn={isAuthenticated}
-            isGuest={!viewedCreatorId && isGuestSession}
             canUploadAvatar={true}
             isFollowing={followedIds.has(activeProfileCreator.uid)}
-            imchatBaseUrl={weedchatConfig.weedchatAppUrl}
+            theme={theme}
+            onToggleTheme={toggleTheme}
             videos={profileVideos}
             likedVideos={profileLikedVideos}
             savedVideos={profileSavedVideos}
@@ -2064,6 +2569,7 @@ export default function App() {
             onSelectVideo={(vid) => handleJumpToVideo(vid.id)}
             onSaveProfile={handleSaveProfile}
             onUploadAvatar={handleUploadAvatar}
+            onUploadCover={handleUploadCover}
             onSyncImchatMedia={() =>
               syncProfileMediaFromImchat(
                 activeProfileCreator.uid,
@@ -2072,6 +2578,7 @@ export default function App() {
                 activeProfileCreator.avatarUrl
               )
             }
+            onOpenMessages={(recipient) => openMessagesPage(recipient)}
             onSignInClick={() => {
               setForceGuestPrompt(false);
               setShowAuthModal(true);
@@ -2105,24 +2612,51 @@ export default function App() {
             onReelCreated={(video) => {
               setUserVideos((prev) => [video, ...prev]);
             }}
+            appearanceColor={appearanceColor}
+            onChangeAppearanceColor={setAppearanceColor}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onToast={showToast}
+          />
+        )}
+        {/* Screen 8: In-App Message Page */}
+        {activeTab === 'messages' && (
+          <MessagesPage
+            recipient={messageRecipient}
+            creators={allCreators}
+            activeVideo={activeVideo}
+            currentUserName={
+              isGuestSession
+                ? guestName
+                : myProfile?.displayName || user?.displayName || 'Nick Hamilton'
+            }
+            currentUserHandle={isGuestSession ? '' : myProfile?.handle || '@creator'}
+            isGuest={isGuestSession}
+            imchatAppUrl={weedchatConfig.weedchatAppUrl}
+            channel={weedchatConfig.weedchatChannel}
+            onSelectRecipient={(next) => setMessageRecipient(next)}
+            onBack={() => setActiveTab(previousTab)}
+            onJumpToVideo={handleJumpToVideo}
+            onRecordShare={handleRecordWeedchatShare}
             onToast={showToast}
           />
         )}
       </main>
 
       {/* Desktop Right Interactive Panel: imchat Messages + Reel Comments */}
-      <aside className="hidden xl:flex w-96 shrink-0 flex-col border-l border-white/10 bg-[#14141B] sticky top-0 h-screen">
-        <div className="flex border-b border-white/10">
+      {activeTab !== 'messages' && activeTab !== 'library' && (
+      <aside className="hidden xl:flex w-96 shrink-0 flex-col border-l border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#14141B] sticky top-0 h-screen">
+        <div className="flex border-b border-slate-200 dark:border-white/10">
           <button
             type="button"
             onClick={() => setDrawerTab('weedchat')}
             className={`flex-1 py-3.5 text-xs font-semibold flex items-center justify-center gap-2 border-b-2 transition-colors ${
               drawerTab === 'weedchat'
-                ? 'text-white border-[#9B1FE8]'
-                : 'text-white/55 border-transparent hover:text-white'
+                ? 'text-slate-900 dark:text-white border-[#9B1FE8]'
+                : 'text-slate-500 dark:text-white/55 border-transparent hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <MessageSquare className="w-4 h-4 text-[#D946EF]" />
+            <MessageSquare className="w-4 h-4 text-[#9B1FE8] dark:text-[#D946EF]" />
             <span>imchat.im</span>
           </button>
           <button
@@ -2130,8 +2664,8 @@ export default function App() {
             onClick={() => setDrawerTab('comments')}
             className={`flex-1 py-3.5 text-xs font-semibold flex items-center justify-center gap-2 border-b-2 transition-colors ${
               drawerTab === 'comments'
-                ? 'text-white border-[#9B1FE8]'
-                : 'text-white/55 border-transparent hover:text-white'
+                ? 'text-slate-900 dark:text-white border-[#9B1FE8]'
+                : 'text-slate-500 dark:text-white/55 border-transparent hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <MessageCircle className="w-4 h-4" />
@@ -2156,42 +2690,43 @@ export default function App() {
               }
               isGuest={isGuestSession}
               onRecordShare={handleRecordWeedchatShare}
+              onOpenMessages={() => openMessagesPage()}
             />
           ) : (
             <div className="flex flex-col h-full">
               <div className="flex-1 overflow-y-auto p-4 space-y-3 no-scrollbar">
                 {activeComments.length === 0 ? (
-                  <p className="text-xs text-white/50 text-center py-10">
+                  <p className="text-xs text-slate-500 dark:text-white/50 text-center py-10">
                     Be the first to comment on this reel.
                   </p>
                 ) : (
                   activeComments.map((c) => (
                     <div
                       key={c.id}
-                      className="rounded-2xl bg-[#1B1B24] border border-white/8 p-3 space-y-1"
+                      className="rounded-2xl bg-white dark:bg-[#1B1B24] border border-slate-200 dark:border-white/8 p-3 space-y-1"
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white">
                           {c.authorName}{' '}
                           {c.authorHandle ? (
-                            <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                            <span className="text-slate-500 dark:text-white/45 font-normal">{c.authorHandle}</span>
                           ) : (
-                            <span className="text-white/45 font-normal">· Guest</span>
+                            <span className="text-slate-500 dark:text-white/45 font-normal">· Guest</span>
                           )}
                         </span>
-                        <span className="text-[11px] text-white/45">{c.createdAtLabel}</span>
+                        <span className="text-[11px] text-slate-400 dark:text-white/45">{c.createdAtLabel}</span>
                       </div>
-                      <p className="text-xs text-white/85">{c.text}</p>
+                      <p className="text-xs text-slate-700 dark:text-white/85">{c.text}</p>
                       {c.sharedToWeedchat && (
-                        <p className="text-[11px] text-[#D946EF]">Shared to WeedChat</p>
+                        <p className="text-[11px] text-[#9B1FE8] dark:text-[#D946EF]">Shared to WeedChat</p>
                       )}
                     </div>
                   ))
                 )}
               </div>
 
-              <form onSubmit={handlePostComment} className="p-3 border-t border-white/10 space-y-2">
-                <label className="flex items-center gap-2 text-[11px] text-white/70 cursor-pointer">
+              <form onSubmit={handlePostComment} className="p-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+                <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-white/70 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={commentAlsoWeedchat}
@@ -2207,7 +2742,7 @@ export default function App() {
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
                     placeholder="Add a comment..."
-                    className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+                    className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
                   />
                   <button
                     type="submit"
@@ -2223,20 +2758,30 @@ export default function App() {
           )}
         </div>
       </aside>
+      )}
 
       {/* Mobile Bottom Navigation Bar matching screenshot (Home | Following | + | Search | Profile) */}
+      {activeTab !== 'messages' && (
       <nav
         aria-label="Primary navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[#09090D]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 items-center px-2"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-[#09090D]/95 backdrop-blur-md border-t border-slate-200 dark:border-white/10 grid grid-cols-5 items-center px-2"
       >
         <button
           type="button"
-          onClick={() => setActiveTab('home')}
+          onClick={() => setActiveTab('library')}
           className={`min-h-[44px] flex flex-col items-center justify-center gap-1 ${
-            activeTab === 'home' ? 'text-white' : 'text-white/55'
+            activeTab === 'library' || activeTab === 'home'
+              ? 'text-slate-900 dark:text-white'
+              : 'text-slate-500 dark:text-white/55'
           }`}
         >
-          <Home className={`w-5 h-5 ${activeTab === 'home' ? 'text-[#D946EF]' : ''}`} />
+          <Home
+            className={`w-5 h-5 ${
+              activeTab === 'library' || activeTab === 'home'
+                ? 'text-[#9B1FE8] dark:text-[#D946EF]'
+                : ''
+            }`}
+          />
           <span className="text-[10px] font-medium">Home</span>
         </button>
 
@@ -2244,10 +2789,10 @@ export default function App() {
           type="button"
           onClick={() => setActiveTab('following')}
           className={`min-h-[44px] flex flex-col items-center justify-center gap-1 ${
-            activeTab === 'following' ? 'text-white' : 'text-white/55'
+            activeTab === 'following' ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-white/55'
           }`}
         >
-          <Users className={`w-5 h-5 ${activeTab === 'following' ? 'text-[#D946EF]' : ''}`} />
+          <Users className={`w-5 h-5 ${activeTab === 'following' ? 'text-[#9B1FE8] dark:text-[#D946EF]' : ''}`} />
           <span className="text-[10px] font-medium">Following</span>
         </button>
 
@@ -2257,7 +2802,7 @@ export default function App() {
           aria-label="Create short video"
           className="flex items-center justify-center min-h-[44px]"
         >
-          <span className="w-11 h-8 rounded-xl bg-white text-[#09090D] flex items-center justify-center shadow-md active:scale-95 transition-transform">
+          <span className="w-11 h-8 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-[#09090D] flex items-center justify-center shadow-md active:scale-95 transition-transform">
             <Plus className="w-5 h-5 stroke-[2.5]" />
           </span>
         </button>
@@ -2266,10 +2811,10 @@ export default function App() {
           type="button"
           onClick={() => setActiveTab('search')}
           className={`min-h-[44px] flex flex-col items-center justify-center gap-1 ${
-            activeTab === 'search' ? 'text-white' : 'text-white/55'
+            activeTab === 'search' ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-white/55'
           }`}
         >
-          <Search className={`w-5 h-5 ${activeTab === 'search' ? 'text-[#D946EF]' : ''}`} />
+          <Search className={`w-5 h-5 ${activeTab === 'search' ? 'text-[#9B1FE8] dark:text-[#D946EF]' : ''}`} />
           <span className="text-[10px] font-medium">Search</span>
         </button>
 
@@ -2285,25 +2830,26 @@ export default function App() {
             setActiveTab('profile');
           }}
           className={`min-h-[44px] flex flex-col items-center justify-center gap-1 ${
-            activeTab === 'profile' ? 'text-white' : 'text-white/55'
+            activeTab === 'profile' ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-white/55'
           }`}
         >
-          <UserIcon className={`w-5 h-5 ${activeTab === 'profile' ? 'text-[#D946EF]' : ''}`} />
+          <UserIcon className={`w-5 h-5 ${activeTab === 'profile' ? 'text-[#9B1FE8] dark:text-[#D946EF]' : ''}`} />
           <span className="text-[10px] font-medium">Profile</span>
         </button>
       </nav>
+      )}
 
       {/* Mobile / Tablet Bottom Sheet for WeedChat & Comments */}
       {mobileSheetOpen && (
         <div className="xl:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end justify-center">
-          <div className="w-full max-w-lg h-[78dvh] bg-[#14141B] rounded-t-3xl border-t border-white/15 flex flex-col overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+          <div className="w-full max-w-lg h-[78dvh] bg-white dark:bg-[#14141B] rounded-t-3xl border-t border-slate-200 dark:border-white/15 flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-white/10">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setDrawerTab('weedchat')}
                   className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
-                    drawerTab === 'weedchat' ? 'bg-[#9B1FE8] text-white' : 'text-white/65'
+                    drawerTab === 'weedchat' ? 'bg-[#9B1FE8] text-white' : 'text-slate-600 dark:text-white/65'
                   }`}
                 >
                   imchat.im
@@ -2312,7 +2858,7 @@ export default function App() {
                   type="button"
                   onClick={() => setDrawerTab('comments')}
                   className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
-                    drawerTab === 'comments' ? 'bg-[#9B1FE8] text-white' : 'text-white/65'
+                    drawerTab === 'comments' ? 'bg-[#9B1FE8] text-white' : 'text-slate-600 dark:text-white/65'
                   }`}
                 >
                   Comments ({activeComments.length})
@@ -2322,7 +2868,7 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileSheetOpen(false)}
                 aria-label="Close drawer"
-                className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2345,6 +2891,7 @@ export default function App() {
                   }
                   isGuest={isGuestSession}
                   onRecordShare={handleRecordWeedchatShare}
+                  onOpenMessages={() => openMessagesPage()}
                 />
               ) : (
                 <div className="flex flex-col h-full">
@@ -2352,31 +2899,31 @@ export default function App() {
                     {activeComments.map((c) => (
                       <div
                         key={c.id}
-                        className="rounded-2xl bg-[#1B1B24] border border-white/8 p-3 space-y-1"
+                        className="rounded-2xl bg-slate-50 dark:bg-[#1B1B24] border border-slate-200 dark:border-white/8 p-3 space-y-1"
                       >
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-white">
+                          <span className="font-semibold text-slate-900 dark:text-white">
                             {c.authorName}{' '}
                             {c.authorHandle ? (
-                              <span className="text-white/45 font-normal">{c.authorHandle}</span>
+                              <span className="text-slate-500 dark:text-white/45 font-normal">{c.authorHandle}</span>
                             ) : (
-                              <span className="text-white/45 font-normal">· Guest</span>
+                              <span className="text-slate-500 dark:text-white/45 font-normal">· Guest</span>
                             )}
                           </span>
-                          <span className="text-[11px] text-white/45">{c.createdAtLabel}</span>
+                          <span className="text-[11px] text-slate-400 dark:text-white/45">{c.createdAtLabel}</span>
                         </div>
-                        <p className="text-xs text-white/85">{c.text}</p>
+                        <p className="text-xs text-slate-700 dark:text-white/85">{c.text}</p>
                       </div>
                     ))}
                   </div>
-                  <form onSubmit={handlePostComment} className="p-3 border-t border-white/10 flex items-center gap-2">
+                  <form onSubmit={handlePostComment} className="p-3 border-t border-slate-200 dark:border-white/10 flex items-center gap-2">
                     <input
                       type="text"
                       maxLength={300}
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                       placeholder="Add a comment..."
-                      className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-[#0D0D12] border border-white/10 text-xs text-white focus:outline-none focus:border-[#9B1FE8]"
+                      className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-slate-50 dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#9B1FE8]"
                     />
                     <button
                       type="submit"
@@ -2409,10 +2956,26 @@ export default function App() {
             }
             setForceGuestPrompt(false);
             setGuestDismissed(true);
+            setEntryGateDismissed(true);
             setShowAuthModal(false);
             showToast(`Welcome, ${cleaned}`);
           }}
+          onOpenMessages={() => openMessagesPage()}
           onCloseAfterSignup={() => {
+            setEntryGateDismissed(true);
+            setShowAuthModal(false);
+          }}
+          currentUserName={
+            isAuthenticated
+              ? localUserMeta.displayName ||
+                myProfile?.displayName ||
+                user?.displayName ||
+                imchatSession?.user.displayName ||
+                'User'
+              : undefined
+          }
+          onContinueSignedIn={() => {
+            setEntryGateDismissed(true);
             setShowAuthModal(false);
           }}
           initialGuestName={guestName}
@@ -2424,7 +2987,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-16 lg:top-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#1E1E28] border border-[#9B1FE8]/50 text-xs font-semibold text-white shadow-xl">
+        <div className="fixed top-16 lg:top-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-slate-900 dark:bg-[#1E1E28] border border-[#9B1FE8]/50 text-xs font-semibold text-white shadow-xl">
           {toastMessage}
         </div>
       )}

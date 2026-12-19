@@ -9,6 +9,7 @@ import {
   Settings2,
 } from 'lucide-react';
 import { VideoItem } from '../data/showcase';
+import { apiUrl, parseJsonResponse } from '../lib/api';
 import {
   DEFAULT_IMCHAT_URL,
   IMCHAT_AISTUDIO_URL,
@@ -49,6 +50,7 @@ interface WeedchatBridgeProps {
   currentUserName: string;
   isGuest?: boolean;
   onRecordShare: (video: VideoItem, message: string, deliveryStatus: 'relayed' | 'queued' | 'deep_link') => Promise<void>;
+  onOpenMessages?: () => void;
 }
 
 export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
@@ -62,6 +64,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
   currentUserName,
   isGuest = false,
   onRecordShare,
+  onOpenMessages,
 }) => {
   const [showSettings, setShowSettings] = useState(!config.weedchatAppUrl);
   const [draftUrl, setDraftUrl] = useState(config.weedchatAppUrl);
@@ -83,12 +86,12 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
 
   const loadMessages = async () => {
     try {
-      const res = await fetch('/api/weedchat/messages');
+      const res = await fetch(apiUrl('/api/weedchat/messages'));
       if (!res.ok) return;
-      const data = (await res.json()) as { messages?: WeedchatChatMessage[] };
+      const data = await parseJsonResponse<{ messages?: WeedchatChatMessage[] }>(res);
       if (data.messages) setMessages(data.messages);
     } catch {
-      // ignore transient network errors
+      // ignore transient or static-host API errors
     }
   };
 
@@ -116,12 +119,15 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
     setTestingConnection(true);
     setPingResult(null);
     try {
-      const res = await fetch('/api/weedchat/ping', {
+      const res = await fetch(apiUrl('/api/weedchat/ping'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: cleanedUrl }),
       });
-      const data = (await res.json()) as { ok: boolean; message?: string; error?: string };
+      const data = await parseJsonResponse<{ ok: boolean; message?: string; error?: string }>(
+        res,
+        'The imchat ping API is not available on this host. Settings saved locally.'
+      );
       setPingResult({
         ok: Boolean(data.ok),
         message: data.message || data.error || 'Connection tested.',
@@ -147,7 +153,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
 
     setSending(true);
     try {
-      const res = await fetch('/api/weedchat/share', {
+      const res = await fetch(apiUrl('/api/weedchat/share'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -166,10 +172,13 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
             : undefined,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         message?: WeedchatChatMessage;
         relay?: { delivered: boolean; note: string };
-      };
+      }>(
+        res,
+        'The imchat relay API is not available on this host. Use the Message button to open imchat.im directly.'
+      );
       if (data.message) {
         setMessages((prev) => [...prev, data.message!]);
       }
@@ -212,17 +221,17 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
   const deepLinkUrl = buildDeepLink(targetVideo);
 
   return (
-    <div className="flex flex-col h-full bg-[#14141B] text-white">
+    <div className="flex flex-col h-full bg-white dark:bg-[#14141B] text-slate-900 dark:text-white">
       {/* Header */}
-      <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
+      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-[#D946EF] shrink-0" />
+            <MessageSquare className="w-4 h-4 text-[#9B1FE8] dark:text-[#D946EF] shrink-0" />
             <h3 className="font-display text-sm font-bold truncate">
               imchat.im Messages
             </h3>
           </div>
-          <p className="text-xs text-white/55 truncate mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-white/55 truncate mt-0.5">
             {config.weedchatAppUrl
               ? `Connected · ${config.weedchatChannel}`
               : 'Connect imchat.im or your app link'}
@@ -230,21 +239,31 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href={buildImchatMessageUrl({
-              baseUrl: config.weedchatAppUrl,
-              recipientHandle: activeVideo?.authorHandle,
-              recipientName: activeVideo?.authorName,
-              videoId: activeVideo?.id,
-              videoTitle: activeVideo?.title,
-            })}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-1.5 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold inline-flex items-center gap-1"
-          >
-            <span>Message</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
+          {onOpenMessages ? (
+            <button
+              type="button"
+              onClick={onOpenMessages}
+              className="px-3 py-1.5 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold inline-flex items-center gap-1"
+            >
+              <span>Message</span>
+            </button>
+          ) : (
+            <a
+              href={buildImchatMessageUrl({
+                baseUrl: config.weedchatAppUrl,
+                recipientHandle: activeVideo?.authorHandle,
+                recipientName: activeVideo?.authorName,
+                videoId: activeVideo?.id,
+                videoTitle: activeVideo?.title,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold inline-flex items-center gap-1"
+            >
+              <span>Message</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
 
           <button
             type="button"
@@ -252,8 +271,8 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
             aria-label="Configure imchat connection"
             className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 ${
               showSettings
-                ? 'bg-white/20 text-white'
-                : 'bg-white/10 text-white/85 hover:bg-white/15'
+                ? 'bg-slate-200 dark:bg-white/20 text-slate-900 dark:text-white'
+                : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-white/85 hover:bg-slate-200 dark:hover:bg-white/15'
             }`}
           >
             <Settings2 className="w-3.5 h-3.5" />
@@ -266,35 +285,35 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
       {showSettings && (
         <form
           onSubmit={handleTestAndSave}
-          className="p-4 border-b border-white/10 bg-[#0F0F15] space-y-3"
+          className="p-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0F0F15] space-y-3"
         >
           <div className="space-y-1.5">
-            <label htmlFor="wc-url" className="block text-xs font-medium text-white/75">
+            <label htmlFor="wc-url" className="block text-xs font-medium text-slate-700 dark:text-white/75">
               imchat.im / Partner App URL
             </label>
             <div className="relative">
-              <Link2 className="w-3.5 h-3.5 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Link2 className="w-3.5 h-3.5 text-slate-400 dark:text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 id="wc-url"
                 type="url"
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
                 placeholder="https://www.imchat.im"
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#181822] border border-white/10 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white dark:bg-[#181822] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
               <button
                 type="button"
                 onClick={() => setDraftUrl(DEFAULT_IMCHAT_URL)}
-                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] text-white/80"
+                className="px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-white/8 hover:bg-slate-300/80 dark:hover:bg-white/15 text-[11px] text-slate-700 dark:text-white/80"
               >
                 www.imchat.im
               </button>
               <button
                 type="button"
                 onClick={() => setDraftUrl(IMCHAT_AISTUDIO_URL)}
-                className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-[11px] text-white/80"
+                className="px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-white/8 hover:bg-slate-300/80 dark:hover:bg-white/15 text-[11px] text-slate-700 dark:text-white/80"
               >
                 imchat AI Studio App
               </button>
@@ -303,7 +322,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label htmlFor="wc-chan" className="block text-[11px] text-white/60 mb-1">
+              <label htmlFor="wc-chan" className="block text-[11px] text-slate-600 dark:text-white/60 mb-1">
                 Room / Channel
               </label>
               <input
@@ -312,11 +331,11 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
                 value={draftChannel}
                 onChange={(e) => setDraftChannel(e.target.value)}
                 placeholder="#general"
-                className="w-full px-3 py-2 rounded-xl bg-[#181822] border border-white/10 text-xs text-white focus:outline-none focus:border-[#9B1FE8]"
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#181822] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
             <div>
-              <label htmlFor="wc-handle" className="block text-[11px] text-white/60 mb-1">
+              <label htmlFor="wc-handle" className="block text-[11px] text-slate-600 dark:text-white/60 mb-1">
                 {isGuest ? 'Guest Identity (By Name)' : 'Your Chat Handle'}
               </label>
               <input
@@ -328,8 +347,8 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
                 }}
                 readOnly={isGuest}
                 placeholder={isGuest ? 'Your Name' : '@creator'}
-                className={`w-full px-3 py-2 rounded-xl bg-[#181822] border border-white/10 text-xs focus:outline-none focus:border-[#9B1FE8] ${
-                  isGuest ? 'text-white/65 cursor-not-allowed' : 'text-white'
+                className={`w-full px-3 py-2 rounded-xl bg-white dark:bg-[#181822] border border-slate-200 dark:border-white/10 text-xs focus:outline-none focus:border-[#9B1FE8] ${
+                  isGuest ? 'text-slate-500 dark:text-white/65 cursor-not-allowed' : 'text-slate-900 dark:text-white'
                 }`}
               />
             </div>
@@ -339,8 +358,8 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
             <div
               className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
                 pingResult.ok
-                  ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-200 border border-amber-500/30'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30'
+                  : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/30'
               }`}
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -360,12 +379,12 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
 
       {/* Quick Share Active Reel Banner */}
       {targetVideo && (
-        <div className="px-4 py-3 border-b border-white/10 bg-[#1B1526] flex items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-white/10 bg-purple-50 dark:bg-[#1B1526] flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] text-[#E040FB] font-semibold">
+            <p className="text-[11px] text-[#7C3AED] dark:text-[#E040FB] font-semibold">
               {pendingShareVideo ? 'Ready to share reel' : 'Active reel'}
             </p>
-            <p className="text-xs font-semibold text-white truncate">
+            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
               {targetVideo.title} · {targetVideo.authorHandle}
             </p>
           </div>
@@ -384,7 +403,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="Open in WeedChat app"
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+                className="w-8 h-8 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/20 border border-slate-200 dark:border-transparent flex items-center justify-center text-slate-800 dark:text-white"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
@@ -398,33 +417,33 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
         {messages.map((msg) => (
           <div
             key={msg.id}
-            className="rounded-2xl bg-[#1B1B24] border border-white/8 p-3 space-y-2"
+            className="rounded-2xl bg-slate-50 dark:bg-[#1B1B24] border border-slate-200 dark:border-white/8 p-3 space-y-2"
           >
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-white truncate">
+              <span className="font-semibold text-slate-900 dark:text-white truncate">
                 {msg.senderName}{' '}
                 {msg.senderHandle ? (
-                  <span className="text-white/50 font-normal">{msg.senderHandle}</span>
+                  <span className="text-slate-500 dark:text-white/50 font-normal">{msg.senderHandle}</span>
                 ) : (
-                  <span className="text-white/40 font-normal text-[11px]">· Guest</span>
+                  <span className="text-slate-400 dark:text-white/40 font-normal text-[11px]">· Guest</span>
                 )}
               </span>
-              <span className="text-[11px] text-white/45 shrink-0">{msg.channel}</span>
+              <span className="text-[11px] text-slate-400 dark:text-white/45 shrink-0">{msg.channel}</span>
             </div>
 
-            <p className="text-xs text-white/85 leading-relaxed">{msg.text}</p>
+            <p className="text-xs text-slate-700 dark:text-white/85 leading-relaxed">{msg.text}</p>
 
             {msg.videoCard && (
-              <div className="rounded-xl bg-[#121218] border border-white/10 p-2.5 flex items-center justify-between gap-2">
+              <div className="rounded-xl bg-white dark:bg-[#121218] border border-slate-200 dark:border-white/10 p-2.5 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => onJumpToVideo(msg.videoCard!.videoId)}
                   className="min-w-0 text-left hover:opacity-85 transition-opacity"
                 >
-                  <p className="text-xs font-semibold text-white truncate">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                     {msg.videoCard.title}
                   </p>
-                  <p className="text-[11px] text-[#D946EF] truncate">
+                  <p className="text-[11px] text-[#9B1FE8] dark:text-[#D946EF] truncate">
                     Watch reel · {msg.videoCard.authorHandle}
                   </p>
                 </button>
@@ -439,7 +458,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
                     window.setTimeout(() => setCopiedId(null), 1500);
                   }}
                   aria-label="Copy share snippet"
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white flex items-center gap-1 shrink-0"
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-[11px] font-medium text-slate-800 dark:text-white flex items-center gap-1 shrink-0"
                 >
                   <Copy className="w-3 h-3" />
                   <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
@@ -456,7 +475,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
           e.preventDefault();
           void handleSendToWeedchat(null);
         }}
-        className="p-3 border-t border-white/10 flex items-center gap-2"
+        className="p-3 border-t border-slate-200 dark:border-white/10 flex items-center gap-2"
       >
         <input
           type="text"
@@ -464,7 +483,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
           value={chatText}
           onChange={(e) => setChatText(e.target.value)}
           placeholder={`Message ${config.weedchatChannel || '#general'}...`}
-          className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-[#0D0D12] border border-white/10 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+          className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-slate-50 dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
         />
         <button
           type="submit"

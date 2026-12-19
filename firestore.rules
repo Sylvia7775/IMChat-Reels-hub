@@ -263,11 +263,16 @@ service cloud.firestore {
           (
             isVerifiedUser()
             && isOwner(userId)
-            && incoming().username == existing().username
-            && (!('usernameLower' in existing()) || incoming().usernameLower == existing().usernameLower)
+            && (
+              (
+                incoming().username == existing().username
+                && (!('usernameLower' in existing()) || incoming().usernameLower == existing().usernameLower)
+              )
+              || getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == userId
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'profileImage', 'bio', 'category',
-              'followingCount', 'usernameLower', 'updatedAt'
+              'username', 'usernameLower', 'displayName', 'profileImage', 'bio', 'category',
+              'followingCount', 'updatedAt'
             ])
           )
           || (

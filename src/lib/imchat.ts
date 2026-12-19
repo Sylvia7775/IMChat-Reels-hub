@@ -9,6 +9,7 @@ export const TRUSTED_IMCHAT_ORIGINS = [
   'https://www.imchat.im',
   'https://imchat.im',
   'https://aistudio.google.com',
+  'https://im-chat-reels-hub.vercel.app',
   'https://ais-pre-yjair4vnv4bq7uo3zq34hv-321081453456.europe-west2.run.app',
   'https://ais-dev-yjair4vnv4bq7uo3zq34hv-321081453456.europe-west2.run.app',
 ];
@@ -28,6 +29,9 @@ export function sanitizeMediaUrl(rawUrl?: unknown): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('/')) return trimmed;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
