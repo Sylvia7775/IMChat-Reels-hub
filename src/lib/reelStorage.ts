@@ -78,12 +78,24 @@ async function uploadToLocalFallback(
   });
   const data = await parseJsonResponse<{ url?: string; error?: string }>(
     res,
-    'Upload server is not available on this host. Sign in with Google to upload directly to Firebase Storage, or configure VITE_API_BASE_URL.'
+    'Upload server is unavailable.'
   );
   if (!res.ok || !data.url) {
     throw new Error(data.error || 'Upload failed.');
   }
   return data.url.startsWith('/api/') ? apiUrl(data.url) : data.url;
+}
+
+async function blobToClientPreviewUrl(blob: Blob, isVideo: boolean): Promise<string> {
+  if (isVideo) {
+    return URL.createObjectURL(blob);
+  }
+  return new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : URL.createObjectURL(blob));
+    reader.onerror = () => resolve(URL.createObjectURL(blob));
+    reader.readAsDataURL(blob);
+  });
 }
 
 /**
@@ -143,24 +155,40 @@ export async function uploadReelAssets(params: {
     }
   }
 
-  const videoUrl = await uploadToLocalFallback(
-    params.mediaBlob,
-    isVideo ? `${params.reelId}_video.mp4` : `${params.reelId}_thumb.jpg`,
-    params.mimeType
-  );
-  let thumbnailUrl = isVideo ? '' : videoUrl;
-  if (isVideo && thumbBlob) {
-    thumbnailUrl = await uploadToLocalFallback(
-      thumbBlob,
-      `${params.reelId}_thumbnail.jpg`,
-      'image/jpeg'
-    ).catch(() => '');
-  }
+  try {
+    const videoUrl = await uploadToLocalFallback(
+      params.mediaBlob,
+      isVideo ? `${params.reelId}_video.mp4` : `${params.reelId}_thumb.jpg`,
+      params.mimeType
+    );
+    let thumbnailUrl = isVideo ? '' : videoUrl;
+    if (isVideo && thumbBlob) {
+      thumbnailUrl = await uploadToLocalFallback(
+        thumbBlob,
+        `${params.reelId}_thumbnail.jpg`,
+        'image/jpeg'
+      ).catch(() => blobToClientPreviewUrl(thumbBlob as Blob, false));
+    }
 
-  return {
-    videoUrl,
-    thumbnailUrl,
-    mediaType,
-    usedFirebaseStorage: false,
-  };
+    return {
+      videoUrl,
+      thumbnailUrl,
+      mediaType,
+      usedFirebaseStorage: false,
+    };
+  } catch {
+    const videoUrl = await blobToClientPreviewUrl(params.mediaBlob, isVideo);
+    const thumbnailUrl = isVideo
+      ? thumbBlob
+        ? await blobToClientPreviewUrl(thumbBlob, false)
+        : ''
+      : videoUrl;
+
+    return {
+      videoUrl,
+      thumbnailUrl,
+      mediaType,
+      usedFirebaseStorage: false,
+    };
+  }
 }

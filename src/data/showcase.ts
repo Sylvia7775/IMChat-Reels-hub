@@ -48,9 +48,14 @@ export interface CommentItem {
   authorId: string;
   authorName: string;
   authorHandle: string;
+  authorAvatar?: string;
   text: string;
   sharedToWeedchat: boolean;
   createdAtLabel: string;
+  likesCount?: number;
+  dislikesCount?: number;
+  reactions?: Record<string, number>;
+  replies?: CommentItem[];
 }
 
 export const SHOWCASE_CREATORS: CreatorItem[] = [
@@ -293,9 +298,29 @@ export const INITIAL_COMMENTS: Record<string, CommentItem[]> = {
       authorId: 'creator_rose',
       authorName: 'Rose',
       authorHandle: '@rose',
+      authorAvatar: '/src/assets/images/creator_friends_studio_1797511360596.jpg',
       text: 'The lighting on this clip is unreal!',
       sharedToWeedchat: true,
-      createdAtLabel: '2m ago',
+      createdAtLabel: '30 mins ago',
+      likesCount: 312,
+      dislikesCount: 4,
+      reactions: { '❤️': 18, '🔥': 9 },
+      replies: [
+        {
+          id: 'c_1_r1',
+          videoId: 'reel_jenny_festival',
+          authorId: 'creator_jenny_wilson',
+          authorName: 'Jenny Wilson',
+          authorHandle: '@jenny_wilson',
+          authorAvatar: '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
+          text: 'Thank you so much! Golden hour hit right on time.',
+          sharedToWeedchat: false,
+          createdAtLabel: '12 mins ago',
+          likesCount: 64,
+          dislikesCount: 0,
+          reactions: { '😍': 6 },
+        },
+      ],
     },
     {
       id: 'c_2',
@@ -303,9 +328,13 @@ export const INITIAL_COMMENTS: Record<string, CommentItem[]> = {
       authorId: 'creator_milan',
       authorName: 'Milan',
       authorHandle: '@milan',
+      authorAvatar: '/src/assets/images/creator_milan_street_1797511360093.jpg',
       text: 'Shared this straight to our WeedChat #general room.',
       sharedToWeedchat: true,
-      createdAtLabel: '5m ago',
+      createdAtLabel: '5 mins ago',
+      likesCount: 84,
+      dislikesCount: 1,
+      reactions: { '💯': 7 },
     },
   ],
   reel_lisa_live: [
@@ -315,9 +344,43 @@ export const INITIAL_COMMENTS: Record<string, CommentItem[]> = {
       authorId: 'creator_jenny_wilson',
       authorName: 'Jenny Wilson',
       authorHandle: '@jenny_wilson',
+      authorAvatar: '/src/assets/images/creator_jenny_festival_1797511360912.jpg',
       text: 'Vocals sounding crystal clear tonight!',
       sharedToWeedchat: false,
-      createdAtLabel: '1m ago',
+      createdAtLabel: '1 min ago',
+      likesCount: 240,
+      dislikesCount: 2,
+      reactions: { '🔥': 14, '👏': 8 },
+    },
+  ],
+  reel_milan_street: [
+    {
+      id: 'c_4',
+      videoId: 'reel_milan_street',
+      authorId: 'creator_rose',
+      authorName: 'Rose',
+      authorHandle: '@rose',
+      authorAvatar: '/src/assets/images/creator_friends_studio_1797511360596.jpg',
+      text: 'Rain-slicked alley frames and that utility jacket are pure perfection.',
+      sharedToWeedchat: false,
+      createdAtLabel: '30 mins ago',
+      likesCount: 3000,
+      dislikesCount: 12,
+      reactions: { '🔥': 24, '❤️': 41, '💯': 11 },
+    },
+    {
+      id: 'c_5',
+      videoId: 'reel_milan_street',
+      authorId: 'creator_flores',
+      authorName: 'Flores',
+      authorHandle: '@flores',
+      authorAvatar: '/src/assets/images/creator_flores_vinyl_1797511360906.jpg',
+      text: 'The lo-fi mix fits this night lookbook so smoothly.',
+      sharedToWeedchat: false,
+      createdAtLabel: '1 min ago',
+      likesCount: 194,
+      dislikesCount: 2,
+      reactions: { '😍': 12 },
     },
   ],
 };

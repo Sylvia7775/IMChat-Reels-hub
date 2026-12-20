@@ -299,7 +299,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
           <div className="w-11 h-11 rounded-full bg-black/40 backdrop-blur-md flex items-center justify-center group-active:scale-90 transition-transform">
             <Heart
               className={`w-6 h-6 transition-colors ${
-                isLiked ? 'text-[#E040FB] fill-[#E040FB]' : 'text-white'
+                isLiked ? 'text-[#C026D3] fill-[#C026D3]' : 'text-white'
               }`}
             />
           </div>

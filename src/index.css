@@ -10,18 +10,21 @@
     --app-gradient-from: #6B21A8;
     --app-gradient-via: #8B2FA8;
     --app-gradient-to: #A855C8;
+    --app-vh: 100dvh;
   }
 
+  html,
   body {
     font-family: var(--font-body);
-    background-color: #FFFFFF;
-    color: #0F172A;
+    background-color: #09090D;
+    color: #F7F6FA;
     overflow-x: hidden;
   }
 
-  .dark body {
-    background-color: #09090D;
-    color: #F7F6FA;
+  html.light,
+  html.light body {
+    background-color: #FFFFFF;
+    color: #0F172A;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -42,9 +45,19 @@
   scrollbar-width: none;
 }
 
-/* Keep Google's floating reCAPTCHA badge hidden outside the Sign up form */
-.grecaptcha-badge {
+/* Completely hide Google's floating reCAPTCHA badge everywhere */
+.grecaptcha-badge,
+iframe[src*="recaptcha/enterprise/anchor"],
+iframe[title*="reCAPTCHA"] {
+  display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;
   pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  position: fixed !important;
+  left: -99999px !important;
+  top: -99999px !important;
+  z-index: -1 !important;
 }

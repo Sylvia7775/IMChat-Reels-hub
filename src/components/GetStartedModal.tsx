@@ -103,7 +103,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
   const refreshRecaptchaToken = async () => {
     setLoadingRecaptchaToken(true);
     try {
-      const token = await executeRecaptcha('imchat_signup');
+      const token = await executeRecaptcha('imchat_signup', { loadIfMissing: true });
       setRecaptchaTokenPreview(token);
       return token;
     } finally {
@@ -174,7 +174,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
         error?: string;
       }>(
         res,
-        'The imchat login API is not available on this host yet. Use "Continue with Google" or configure VITE_API_BASE_URL to point to your backend server.'
+        'Unable to reach imchat login right now. Please try "Continue with Google" or try again shortly.'
       );
       if (!res.ok || !data.token || !data.user) {
         throw new Error(data.error || 'Login failed.');
@@ -223,7 +223,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
         error?: string;
       }>(
         res,
-        'The imchat sign-up API is not available on this host yet. Use "Continue with Google" or configure VITE_API_BASE_URL to point to your backend server.'
+        'Unable to reach imchat sign-up right now. Please try "Continue with Google" or try again shortly.'
       );
       if (!res.ok || !data.token || !data.user) {
         throw new Error(data.error || 'Sign up failed.');

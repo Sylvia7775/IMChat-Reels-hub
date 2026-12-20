@@ -76,6 +76,7 @@ interface AdminPanelProps {
   onProfileUploaded: (creator: CreatorItem) => void;
   onReelCreated: (video: VideoItem) => void;
   onToast: (message: string) => void;
+  initialSubTab?: 'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware';
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -90,10 +91,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onProfileUploaded,
   onReelCreated,
   onToast,
+  initialSubTab,
 }) => {
   const [subTab, setSubTab] = useState<
     'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware'
-  >('videos');
+  >(initialSubTab || 'videos');
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [serverUploads, setServerUploads] = useState<AdminUploadEntry[]>([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -596,7 +604,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         error?: string;
       }>(
         res,
-        'The malware scan API is not available on this host. Configure VITE_API_BASE_URL to point to your backend server.'
+        'The malware scan service is temporarily unavailable. Please try again later.'
       );
       if (!res.ok || !data.summary) {
         throw new Error(data.error || 'Malware scan failed.');

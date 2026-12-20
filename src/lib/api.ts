@@ -21,7 +21,7 @@ export function hasConfiguredApiBase(): boolean {
  */
 export async function parseJsonResponse<T>(
   res: Response,
-  unavailableMessage = 'The backend API endpoint is not available on this host. Configure VITE_API_BASE_URL or use the full-stack server.'
+  unavailableMessage = 'This feature is not available right now. Please try again later.'
 ): Promise<T> {
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const rawText = await res.text();

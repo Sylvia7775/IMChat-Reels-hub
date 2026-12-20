@@ -1,16 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Camera,
   Check,
-  ImagePlus,
   Link2,
+  Maximize2,
   Music2,
   Send,
-  Sparkles,
+  SwitchCamera,
   Type,
   Upload,
   Video,
   X,
+  Zap,
 } from 'lucide-react';
 import { collection, doc } from 'firebase/firestore';
 import { apiUrl, parseJsonResponse } from '../lib/api';
@@ -91,6 +91,9 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
   const [showEffectsBar, setShowEffectsBar] = useState(false);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [flashOn, setFlashOn] = useState(false);
+  const [fitContain, setFitContain] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string>(TEMPLATE_BACKDROPS[2].url);
@@ -99,7 +102,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
 
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
-  const [soundTitle, setSoundTitle] = useState('Original Sound · imchat reels');
+  const [soundTitle, setSoundTitle] = useState('Fall in love with you...');
   const [importUrl, setImportUrl] = useState('');
   const [importingUrl, setImportingUrl] = useState(false);
   const [shareToWeedchat, setShareToWeedchat] = useState(true);
@@ -131,15 +134,16 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
     setCameraActive(false);
   };
 
-  const startCamera = async () => {
+  const startCamera = async (overrideFacing?: 'user' | 'environment') => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError('Camera access unavailable in this browser. Use Upload or Studio Templates.');
       return;
     }
     try {
+      const targetFacing = overrideFacing || facingMode;
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
+        video: { facingMode: targetFacing },
         audio: captureMode === '60s' || captureMode === '15s',
       });
       streamRef.current = stream;
@@ -149,6 +153,15 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       }
     } catch {
       setCameraError('Camera permission denied. Upload a clip or pick a Studio frame below.');
+    }
+  };
+
+  const handleFlipCamera = async () => {
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextFacing);
+    if (cameraActive) {
+      stopCamera();
+      await startCamera(nextFacing);
     }
   };
 
@@ -217,7 +230,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         error?: string;
       }>(
         res,
-        'The URL import API is not available on this host. Choose a file directly or configure VITE_API_BASE_URL.'
+        'Could not import from that URL right now. Please choose a video or photo file directly.'
       );
       if (!res.ok || !data.url) {
         throw new Error(data.error || 'Could not import video from that URL.');
@@ -365,7 +378,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               muted
               playsInline
               style={{ filter: EFFECT_CSS[currentEffect] }}
-              className="w-full h-full object-cover"
+              className={`w-full h-full ${fitContain ? 'object-contain bg-black' : 'object-cover'}`}
             />
           ) : previewType === 'video' ? (
             <video
@@ -375,7 +388,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               muted
               playsInline
               style={{ filter: EFFECT_CSS[currentEffect] }}
-              className="w-full h-full object-cover"
+              className={`w-full h-full ${fitContain ? 'object-contain bg-black' : 'object-cover'}`}
             />
           ) : previewType === 'text' ? (
             <div
@@ -391,15 +404,17 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               )}
             </div>
           ) : (
-            <MediaThumb
-              src={previewUrl}
-              alt="Capture preview"
-              className="w-full h-full object-cover"
-            />
+            <div style={{ filter: EFFECT_CSS[currentEffect] }} className="w-full h-full">
+              <MediaThumb
+                src={previewUrl}
+                alt="Capture preview"
+                className={`w-full h-full ${fitContain ? 'object-contain bg-black' : 'object-cover'}`}
+              />
+            </div>
           )}
 
-          {/* Top Bar inside Studio Frame */}
-          <div className="absolute inset-x-0 top-0 p-4 bg-gradient-to-b from-black/75 to-transparent flex items-center justify-between">
+          {/* Top Bar inside Studio Frame matching screenshot: X | Sound Pill */}
+          <div className="absolute inset-x-0 top-0 p-4 bg-gradient-to-b from-black/70 to-transparent flex items-center gap-3 z-20">
             <button
               type="button"
               onClick={() => {
@@ -407,23 +422,87 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
                 onCancel();
               }}
               aria-label="Close studio"
-              className="w-10 h-10 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/75"
+              className="w-9 h-9 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/70 shrink-0 transition-colors"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
 
             <button
               type="button"
-              onClick={cameraActive ? stopCamera : startCamera}
-              className="px-3.5 py-2 rounded-full bg-black/50 backdrop-blur-md border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 hover:bg-black/75"
+              onClick={() => {
+                const el = document.getElementById('reel-sound');
+                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el?.focus();
+              }}
+              className="flex-1 min-w-0 max-w-[230px] mx-auto px-3.5 py-2 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-xs font-medium text-white flex items-center justify-center gap-1.5 hover:bg-black/65 transition-colors"
             >
-              <Camera className="w-3.5 h-3.5 text-[#D946EF]" />
-              <span>{cameraActive ? 'Stop Camera' : 'Use Camera'}</span>
+              <Music2 className="w-3.5 h-3.5 text-white shrink-0" />
+              <span className="truncate">{soundTitle || 'Add sound'}</span>
+            </button>
+
+            <div className="w-9 shrink-0" aria-hidden="true" />
+          </div>
+
+          {/* Right Vertical Tool Rail matching screenshot */}
+          <div className="absolute right-3.5 top-16 z-20 flex flex-col items-center gap-4">
+            <button
+              type="button"
+              onClick={() => void handleFlipCamera()}
+              aria-label="Flip camera"
+              title="Flip camera"
+              className="w-9 h-9 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-sm text-white flex items-center justify-center transition-colors"
+            >
+              <SwitchCamera className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFlashOn((f) => !f)}
+              aria-label="Toggle flash"
+              title={flashOn ? 'Flash On' : 'Flash Auto'}
+              className={`w-9 h-9 rounded-full backdrop-blur-sm flex items-center justify-center transition-colors ${
+                flashOn
+                  ? 'bg-amber-400/90 text-slate-900'
+                  : 'bg-black/35 hover:bg-black/60 text-white'
+              }`}
+            >
+              <Zap className={`w-5 h-5 ${flashOn ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCaptureMode('Text');
+                setPreviewType('text');
+              }}
+              aria-label="Text overlay mode"
+              title="Text"
+              className={`w-9 h-9 rounded-full backdrop-blur-sm flex items-center justify-center transition-colors ${
+                captureMode === 'Text'
+                  ? 'bg-[#9B1FE8] text-white'
+                  : 'bg-black/35 hover:bg-black/60 text-white'
+              }`}
+            >
+              <Type className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFitContain((c) => !c)}
+              aria-label="Toggle fit or fill preview"
+              title={fitContain ? 'Fill frame' : 'Fit frame'}
+              className={`w-9 h-9 rounded-full backdrop-blur-sm flex items-center justify-center transition-colors ${
+                fitContain
+                  ? 'bg-white text-slate-900'
+                  : 'bg-black/35 hover:bg-black/60 text-white'
+              }`}
+            >
+              <Maximize2 className="w-4 h-4" />
             </button>
           </div>
 
           {cameraError && (
-            <div className="absolute top-16 inset-x-4 rounded-2xl bg-black/80 border border-white/15 px-3 py-2 text-xs text-white/85 text-center">
+            <div className="absolute top-16 left-4 right-14 rounded-2xl bg-black/80 border border-white/15 px-3 py-2 text-xs text-white/85 text-center z-20">
               {cameraError}
             </div>
           )}
@@ -475,15 +554,22 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               ))}
             </div>
 
-            {/* Effects — Shutter — Upload */}
+            {/* Effects — RED Shutter — Upload */}
             <div className="flex items-center justify-around">
               <button
                 type="button"
                 onClick={() => setShowEffectsBar((s) => !s)}
-                className="flex flex-col items-center gap-1 text-white/90 hover:text-white min-w-[52px]"
+                className="flex flex-col items-center gap-1.5 text-white/95 hover:text-white min-w-[54px]"
               >
-                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center">
-                  <Sparkles className="w-5 h-5 text-[#E040FB]" />
+                <div
+                  className="w-11 h-11 rounded-xl overflow-hidden border border-white/30 shadow-md relative bg-black/40"
+                  style={{ filter: EFFECT_CSS['Violet Stage'] }}
+                >
+                  <MediaThumb
+                    src={TEMPLATE_BACKDROPS[0].url}
+                    alt="Effects preview"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 <span className="text-[11px] font-medium">Effects</span>
               </button>
@@ -492,13 +578,13 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
                 type="button"
                 onClick={handleShutterPress}
                 aria-label={recording ? 'Stop recording' : 'Capture or start camera'}
-                className="w-[74px] h-[74px] rounded-full border-4 border-white flex items-center justify-center p-1 transition-transform active:scale-95"
+                className="w-[74px] h-[74px] rounded-full border-4 border-white flex items-center justify-center p-1 transition-transform active:scale-95 shadow-xl"
               >
                 <div
                   className={`w-full h-full transition-all ${
                     recording
-                      ? 'rounded-xl scale-50 bg-red-500'
-                      : 'rounded-full bg-[#9B1FE8]'
+                      ? 'rounded-xl scale-50 bg-[#EF4444]'
+                      : 'rounded-full bg-[#EF4444] hover:bg-[#DC2626]'
                   }`}
                 />
               </button>
@@ -506,13 +592,17 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center gap-1 text-white/90 hover:text-white min-w-[52px]"
+                className="flex flex-col items-center gap-1.5 text-white/95 hover:text-white min-w-[54px]"
               >
-                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center overflow-hidden">
+                <div className="w-11 h-11 rounded-xl overflow-hidden border border-white/30 shadow-md flex items-center justify-center relative bg-black/40">
                   {uploading ? (
-                    <Upload className="w-5 h-5 animate-bounce text-[#E040FB]" />
+                    <Upload className="w-5 h-5 animate-bounce text-white" />
                   ) : (
-                    <ImagePlus className="w-5 h-5" />
+                    <MediaThumb
+                      src={previewType === 'photo' ? previewUrl : thumbnailUrl || TEMPLATE_BACKDROPS[2].url}
+                      alt="Upload media"
+                      className="w-full h-full object-cover"
+                    />
                   )}
                 </div>
                 <span className="text-[11px] font-medium">
@@ -753,8 +843,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         </div>
       </form>
 
-      <footer className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-white/10 text-[11px] text-slate-500 dark:text-white/50">
-        <span>Protected by reCAPTCHA Enterprise · Firebase &amp; imchat.im</span>
+      <footer className="flex items-center justify-end pt-3 border-t border-slate-200 dark:border-white/10 text-[11px] text-slate-500 dark:text-white/50">
         <span>Your uploads are deletion-protected by default.</span>
       </footer>
     </div>
