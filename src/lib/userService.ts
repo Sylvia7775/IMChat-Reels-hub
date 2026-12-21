@@ -10,9 +10,21 @@ import {
 import { apiUrl, parseJsonResponse } from './api';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 import { sanitizeMediaUrl } from './imchat';
+import { uploadToImageKit } from './reelStorage';
 
 export const ADMIN_EMAIL = 'MobilePhonesky987@gmail.com';
 const DEFAULT_AVATAR = '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
+const profileCache = new Map<string, { profile: AuthenticatedUserProfile; cachedAt: number }>();
+const PROFILE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function clearCachedUserProfile(uid?: string): void {
+  if (uid) {
+    profileCache.delete(uid);
+  } else {
+    profileCache.clear();
+  }
+}
 
 export interface AuthenticatedUserProfile {
   uid: string;
@@ -42,6 +54,7 @@ export interface UploadReelInput {
   effectName?: string;
   authorName?: string;
   authorAvatar?: string;
+  cachedProfile?: Partial<AuthenticatedUserProfile>;
 }
 
 export function isAdminUser(
@@ -116,6 +129,21 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
     throw new Error('Profile image must be between 1 byte and 10 MB.');
   }
 
+  // 1. Default provider: ImageKit.io cloud image storage
+  try {
+    const ikUploaded = await uploadToImageKit(
+      file,
+      `avatar_${file.name}`,
+      mimeType,
+      'avatars'
+    );
+    if (ikUploaded.url) {
+      return ikUploaded.url;
+    }
+  } catch {
+    // Fall back seamlessly if ImageKit.io is not configured yet
+  }
+
   const base64 = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -123,6 +151,7 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
+  // 2. Fallback: local Express /api/uploads
   try {
     const res = await fetch(apiUrl('/api/uploads'), {
       method: 'POST',
@@ -239,13 +268,24 @@ export async function updateUserProfileWithHandle(input: {
  * Fetches or atomically initializes the authenticated user's profile at
  * users/{uid} paired with usernames/{usernameLower} via writeBatch (getAfter).
  */
-export async function getAuthenticatedUser(): Promise<AuthenticatedUserProfile> {
+export async function getAuthenticatedUser(options?: {
+  forceRefresh?: boolean;
+}): Promise<AuthenticatedUserProfile> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Authentication required before accessing user profile.');
   }
 
   const uid = user.uid;
+  const cached = profileCache.get(uid);
+  if (
+    !options?.forceRefresh &&
+    cached &&
+    Date.now() - cached.cachedAt < PROFILE_CACHE_TTL_MS
+  ) {
+    return cached.profile;
+  }
+
   const userRef = doc(db, 'users', uid);
   const googlePhoto = sanitizeMediaUrl(user.photoURL);
 
@@ -293,7 +333,7 @@ export async function getAuthenticatedUser(): Promise<AuthenticatedUserProfile> 
       }
     }
 
-    return {
+    const resolvedProfile: AuthenticatedUserProfile = {
       uid,
       username: rawUsername.startsWith('@') ? rawUsername : pair.username,
       usernameLower: pair.usernameLower,
@@ -306,6 +346,8 @@ export async function getAuthenticatedUser(): Promise<AuthenticatedUserProfile> 
       followingCount: Number(data.followingCount || 0),
       likesCount: Number(data.likesCount || 0),
     };
+    profileCache.set(uid, { profile: resolvedProfile, cachedAt: Date.now() });
+    return resolvedProfile;
   }
 
   if (!user.emailVerified) {
@@ -360,6 +402,7 @@ export async function getAuthenticatedUser(): Promise<AuthenticatedUserProfile> 
     handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
   }
 
+  profileCache.set(uid, { profile: newProfile, cachedAt: Date.now() });
   return newProfile;
 }
 
@@ -375,7 +418,31 @@ export async function uploadReel(input: UploadReelInput): Promise<{
     throw new Error('Sign in with a verified account to publish to Firestore.');
   }
 
-  const profile = await getAuthenticatedUser();
+  let profile: AuthenticatedUserProfile;
+  if (input.cachedProfile?.username && input.cachedProfile?.displayName) {
+    const pair = normalizeUsernamePair(
+      input.cachedProfile.usernameLower || input.cachedProfile.username,
+      `creator_${user.uid.slice(0, 4).toLowerCase()}`
+    );
+    profile = {
+      uid: user.uid,
+      username: input.cachedProfile.username.startsWith('@')
+        ? input.cachedProfile.username
+        : pair.username,
+      usernameLower: pair.usernameLower,
+      displayName: input.cachedProfile.displayName,
+      profileImage: input.cachedProfile.profileImage || input.authorAvatar || DEFAULT_AVATAR,
+      bio: input.cachedProfile.bio || '',
+      category: input.cachedProfile.category || 'Creator',
+      isPublic: true,
+      followersCount: input.cachedProfile.followersCount || 0,
+      followingCount: input.cachedProfile.followingCount || 0,
+      likesCount: input.cachedProfile.likesCount || 0,
+    };
+  } else {
+    profile = await getAuthenticatedUser();
+  }
+
   const reelId = /^[a-zA-Z0-9_-]+$/.test(input.reelId)
     ? input.reelId
     : doc(collection(db, 'reels')).id;

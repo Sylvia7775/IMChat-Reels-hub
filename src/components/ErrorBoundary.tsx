@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatFriendlyError } from '../lib/firebase';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -17,7 +18,7 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred.',
+      message: formatFriendlyError(error, 'An unexpected error occurred.'),
     };
   }
 

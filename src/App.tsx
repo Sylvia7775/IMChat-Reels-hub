@@ -67,6 +67,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirestoreQuotaError,
 } from './lib/firebase';
 import {
   DEFAULT_IMCHAT_URL,
@@ -201,6 +202,34 @@ function loadLocalCustomAvatars(): Record<string, string> {
   }
 }
 
+const LOCAL_REELS_KEY = 'imchat_local_reels_v1';
+
+function loadLocalFallbackReels(): VideoItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_REELS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is VideoItem =>
+        Boolean(item && typeof item === 'object' && typeof (item as VideoItem).id === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalFallbackReels(items: VideoItem[]): void {
+  try {
+    const persistable = items
+      .filter((item) => !item.mediaUrl.startsWith('blob:'))
+      .slice(0, 30);
+    localStorage.setItem(LOCAL_REELS_KEY, JSON.stringify(persistable));
+  } catch {
+    // Ignore localStorage quota failures cleanly
+  }
+}
+
 function loadLocalCustomCovers(): Record<string, string> {
   try {
     const raw = localStorage.getItem('imchat_custom_covers_v1');
@@ -258,7 +287,7 @@ export default function App() {
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [viewedCreatorId, setViewedCreatorId] = useState<string | null>(null);
 
-  const [userVideos, setUserVideos] = useState<VideoItem[]>([]);
+  const [userVideos, setUserVideos] = useState<VideoItem[]>(loadLocalFallbackReels);
   const [imchatSyncedVideos, setImchatSyncedVideos] = useState<VideoItem[]>([]);
   const [imchatAvatarByUid, setImchatAvatarByUid] = useState<Record<string, string>>({});
   const [customAvatarsByUid, setCustomAvatarsByUid] =
@@ -597,7 +626,7 @@ export default function App() {
   // Load Firestore data ONLY when authReady && user is authenticated
   useEffect(() => {
     if (!authReady || !user) {
-      setUserVideos([]);
+      setUserVideos(loadLocalFallbackReels());
       setUserCreators([]);
       if (!imchatSession) {
         setMyProfile(null);
@@ -615,6 +644,14 @@ export default function App() {
       let resolvedDisplayName = user.displayName || 'Creator';
       let resolvedAvatar =
         googlePhoto || '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
+      let quotaNoticeShown = false;
+      const notifyQuotaOnce = () => {
+        if (!quotaNoticeShown) {
+          quotaNoticeShown = true;
+          showToast('Daily database quota reached — showing local data for now.');
+        }
+      };
 
       try {
         const profile = await getAuthenticatedUser();
@@ -635,8 +672,10 @@ export default function App() {
           likesCount: profile.likesCount,
         });
       } catch (err) {
-        if (user.emailVerified) {
-          handleFirestoreError(err, OperationType.GET, profilePath);
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaOnce();
+        } else if (user.emailVerified) {
+          console.warn('Profile load deferred:', err);
         }
       }
 
@@ -658,7 +697,11 @@ export default function App() {
           localStorage.setItem('velvetreel_weedchat_config', JSON.stringify(loaded));
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, settingsPath);
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaOnce();
+        } else {
+          console.warn('Settings load deferred:', settingsPath, err);
+        }
       }
 
       // 3. Load public creator profiles from users (bounded list query enforcing isPublic == true)
@@ -689,7 +732,11 @@ export default function App() {
         });
         setUserCreators(loadedCreators);
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'users');
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaOnce();
+        } else {
+          console.warn('Creators list deferred:', err);
+        }
       }
 
       // 4. Load public reels + current user's own reels (and all reels if admin) from reels/{REEL_ID}
@@ -743,9 +790,17 @@ export default function App() {
         const sortedVideos = Array.from(reelMap.values())
           .sort((a, b) => b.createdAtMs - a.createdAtMs)
           .map((entry) => entry.item);
-        setUserVideos(sortedVideos);
+        const localSaved = loadLocalFallbackReels().filter(
+          (localItem) => !reelMap.has(localItem.id)
+        );
+        setUserVideos([...localSaved, ...sortedVideos]);
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'reels');
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaOnce();
+          setUserVideos(loadLocalFallbackReels());
+        } else {
+          console.warn('Reels list deferred:', err);
+        }
       }
 
       // 5. Load user follows, reel likes, saved reels
@@ -777,7 +832,11 @@ export default function App() {
         });
         setSavedIds(sSet);
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, 'follows');
+        if (isFirestoreQuotaError(err)) {
+          notifyQuotaOnce();
+        } else {
+          console.warn('Follows list deferred:', err);
+        }
       }
     };
 
@@ -1106,26 +1165,48 @@ export default function App() {
       ? draft.reelId
       : `reel_${Date.now()}`;
 
+    let savedLocallyOnly = false;
     if (isFirebaseVerified && user) {
-      const uploaded = await uploadReel({
-        reelId: targetReelId,
-        videoUrl: draft.mediaUrl,
-        thumbnailUrl: draft.thumbnailUrl || draft.mediaUrl,
-        title: draft.title,
-        caption: draft.caption,
-        visibility: draft.visibility,
-        mediaType: draft.mediaType,
-        postMode: draft.postMode,
-        soundTitle: draft.soundTitle,
-        durationLabel: draft.durationLabel,
-        effectName: draft.effectName,
-        authorName,
-        authorAvatar,
-      });
-      targetReelId = uploaded.reelId;
-      username = uploaded.profile.username;
-      authorName = uploaded.profile.displayName;
-      authorAvatar = uploaded.profile.profileImage;
+      try {
+        const uploaded = await uploadReel({
+          reelId: targetReelId,
+          videoUrl: draft.mediaUrl,
+          thumbnailUrl: draft.thumbnailUrl || draft.mediaUrl,
+          title: draft.title,
+          caption: draft.caption,
+          visibility: draft.visibility,
+          mediaType: draft.mediaType,
+          postMode: draft.postMode,
+          soundTitle: draft.soundTitle,
+          durationLabel: draft.durationLabel,
+          effectName: draft.effectName,
+          authorName,
+          authorAvatar,
+          cachedProfile: myProfile
+            ? {
+                uid: user.uid,
+                username: myProfile.handle,
+                displayName: myProfile.displayName,
+                profileImage: myProfile.avatarUrl,
+                bio: myProfile.bio,
+                category: myProfile.category,
+                followersCount: myProfile.followersCount,
+                followingCount: myProfile.followingCount,
+                likesCount: myProfile.likesCount,
+              }
+            : undefined,
+        });
+        targetReelId = uploaded.reelId;
+        username = uploaded.profile.username;
+        authorName = uploaded.profile.displayName;
+        authorAvatar = uploaded.profile.profileImage;
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          savedLocallyOnly = true;
+        } else {
+          throw err;
+        }
+      }
     }
 
     const createdItem: VideoItem = {
@@ -1152,7 +1233,11 @@ export default function App() {
       isShowcase: false,
     };
 
-    setUserVideos((prev) => [createdItem, ...prev]);
+    setUserVideos((prev) => {
+      const next = [createdItem, ...prev.filter((item) => item.id !== createdItem.id)];
+      saveLocalFallbackReels(next);
+      return next;
+    });
 
     void fetch(apiUrl('/api/imchat/sync-media'), {
       method: 'POST',
@@ -1200,7 +1285,11 @@ export default function App() {
     setFeedFilter('trending');
     setActiveVideoIndex(0);
     setActiveTab('home');
-    showToast('Reel published!');
+    showToast(
+      savedLocallyOnly
+        ? 'Reel saved locally — daily database quota reached.'
+        : 'Reel published!'
+    );
   };
 
   const handleSaveWeedchatConfig = async (next: WeedchatConfig) => {
@@ -1225,6 +1314,10 @@ export default function App() {
       });
       showToast('imchat connection saved');
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        showToast('imchat settings saved locally — database quota reached.');
+        return;
+      }
       handleFirestoreError(err, OperationType.WRITE, path);
     }
   };

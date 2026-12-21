@@ -797,6 +797,152 @@ async function startServer() {
     });
   });
 
+  // ImageKit.io configuration helper (private key stays strictly server-side)
+  const getImageKitConfig = () => {
+    const publicKey = (process.env.IMAGEKIT_PUBLIC_KEY || '').trim();
+    const privateKey = (process.env.IMAGEKIT_PRIVATE_KEY || '').trim();
+    const urlEndpoint = (process.env.IMAGEKIT_URL_ENDPOINT || '').trim().replace(/\/+$/, '');
+    const rawFolder = (process.env.IMAGEKIT_UPLOAD_FOLDER || '/imchat-reels').trim();
+    const safeFolder =
+      rawFolder.startsWith('/') && !rawFolder.includes('..') && /^\/[a-zA-Z0-9/_-]+$/.test(rawFolder)
+        ? rawFolder.replace(/\/+$/, '') || '/imchat-reels'
+        : '/imchat-reels';
+    const configured = Boolean(
+      privateKey &&
+        publicKey &&
+        urlEndpoint &&
+        !privateKey.startsWith('YOUR_') &&
+        !urlEndpoint.includes('your_imagekit_id')
+    );
+    return { publicKey, privateKey, urlEndpoint, defaultFolder: safeFolder, configured };
+  };
+
+  // Report ImageKit.io readiness without exposing secrets
+  app.get('/api/imagekit/status', (_req, res) => {
+    const cfg = getImageKitConfig();
+    res.json({
+      configured: cfg.configured,
+      urlEndpoint: cfg.configured ? cfg.urlEndpoint : null,
+      folder: cfg.defaultFolder,
+    });
+  });
+
+  // Default cloud video & image upload proxy to ImageKit.io
+  app.post('/api/imagekit/upload', async (req, res) => {
+    const cfg = getImageKitConfig();
+    if (!cfg.configured) {
+      res.status(503).json({
+        configured: false,
+        error: 'ImageKit.io storage is not configured yet.',
+      });
+      return;
+    }
+
+    try {
+      const { fileName, mimeType, base64, folder } = req.body as {
+        fileName?: string;
+        mimeType?: string;
+        base64?: string;
+        folder?: string;
+      };
+
+      const allowedMimeExt: Record<string, string> = {
+        'video/mp4': 'mp4',
+        'video/webm': 'webm',
+        'video/quicktime': 'mov',
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+      };
+
+      if (!mimeType || !allowedMimeExt[mimeType]) {
+        res.status(400).json({ error: 'Unsupported media type. Use MP4, WebM, MOV, JPG, PNG, or WebP.' });
+        return;
+      }
+      if (!base64 || typeof base64 !== 'string') {
+        res.status(400).json({ error: 'Missing media payload.' });
+        return;
+      }
+
+      const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(cleanBase64, 'base64');
+      if (buffer.length === 0 || buffer.length > 24 * 1024 * 1024) {
+        res.status(400).json({ error: 'File must be between 1 byte and 24 MB.' });
+        return;
+      }
+
+      const scan = scanBufferForMalware(buffer, fileName || '');
+      if (scan.status === 'malicious') {
+        res.status(422).json({
+          error: `Upload rejected by malware scanner: ${scan.reasons.join('; ')}`,
+        });
+        return;
+      }
+
+      const safeBaseName = String(fileName || 'reel')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^\.+/, '')
+        .slice(0, 80) || 'reel';
+      const ext = allowedMimeExt[mimeType];
+      const finalFileName = safeBaseName.toLowerCase().endsWith(`.${ext}`)
+        ? safeBaseName
+        : `${safeBaseName.replace(/\.[^.]+$/, '')}.${ext}`;
+
+      let targetFolder = cfg.defaultFolder;
+      if (typeof folder === 'string' && folder.trim()) {
+        const sub = folder.trim().replace(/^\/+|\/+$/g, '');
+        if (/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(sub) && !sub.includes('..')) {
+          targetFolder = `${cfg.defaultFolder}/${sub}`;
+        }
+      }
+
+      const formData = new FormData();
+      const blob = new Blob([buffer], { type: mimeType });
+      formData.append('file', blob, finalFileName);
+      formData.append('fileName', finalFileName);
+      formData.append('folder', targetFolder);
+      formData.append('useUniqueFileName', 'true');
+
+      const authHeader = `Basic ${Buffer.from(`${cfg.privateKey}:`).toString('base64')}`;
+      const ikRes = await fetch('https://upload.imagekit.io/api/v1/files/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+        },
+        body: formData,
+        signal: AbortSignal.timeout(30000),
+      });
+
+      const ikData = (await ikRes.json().catch(() => ({}))) as {
+        url?: string;
+        thumbnailUrl?: string;
+        fileId?: string;
+        message?: string;
+      };
+
+      if (!ikRes.ok || !ikData.url) {
+        console.error('ImageKit upload rejected:', ikRes.status, ikData.message || 'Unknown error');
+        res.status(502).json({
+          error: 'ImageKit.io upload failed. Check your ImageKit credentials and try again.',
+        });
+        return;
+      }
+
+      const mediaType: 'video' | 'photo' = mimeType.startsWith('video/') ? 'video' : 'photo';
+      res.json({
+        url: ikData.url,
+        thumbnailUrl: ikData.thumbnailUrl || (mediaType === 'photo' ? ikData.url : ''),
+        fileId: ikData.fileId || '',
+        mediaType,
+        provider: 'imagekit',
+        bytes: buffer.length,
+      });
+    } catch (err) {
+      console.error('ImageKit upload error:', err);
+      res.status(500).json({ error: 'Failed to upload media to ImageKit.io.' });
+    }
+  });
+
   // Upload user video or image locally for playback
   app.post('/api/uploads', async (req, res) => {
     try {

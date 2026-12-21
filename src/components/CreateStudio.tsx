@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { collection, doc } from 'firebase/firestore';
 import { apiUrl, parseJsonResponse } from '../lib/api';
-import { db } from '../lib/firebase';
+import { db, formatFriendlyError } from '../lib/firebase';
 import { executeRecaptcha } from '../lib/recaptcha';
 import { uploadReelAssets } from '../lib/reelStorage';
 import { MediaThumb } from './MediaThumb';
@@ -185,7 +185,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       setThumbnailUrl(result.thumbnailUrl || result.videoUrl);
       setPreviewType(result.mediaType);
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Upload failed.');
+      setStatusError(formatFriendlyError(err, 'Upload failed.'));
     } finally {
       setUploading(false);
     }
@@ -260,7 +260,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       }
       setImportUrl('');
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Failed to import video URL.');
+      setStatusError(formatFriendlyError(err, 'Failed to import video URL.'));
     } finally {
       setImportingUrl(false);
     }
@@ -359,7 +359,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       });
       setDraftReelId(createDraftReelId());
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Failed to publish.');
+      setStatusError(formatFriendlyError(err, 'Failed to publish.'));
     } finally {
       setPublishing(false);
     }
@@ -814,8 +814,8 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         </button>
 
         {statusError && (
-          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2.5">
-            {statusError}
+          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2.5 break-words overflow-hidden leading-relaxed">
+            {formatFriendlyError(statusError, 'Unable to complete this action.')}
           </p>
         )}
 

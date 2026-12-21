@@ -59,17 +59,51 @@ export async function generateThumbnailBlobFromVideo(fileOrBlob: Blob): Promise<
   });
 }
 
-async function uploadToLocalFallback(
-  blob: Blob,
-  fileName: string,
-  mimeType: string
-): Promise<string> {
-  const base64 = await new Promise<string>((resolve, reject) => {
+async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error('Failed to read media file.'));
     reader.readAsDataURL(blob);
   });
+}
+
+export async function uploadToImageKit(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  folder?: string
+): Promise<{ url: string; thumbnailUrl?: string; fileId?: string }> {
+  const base64 = await blobToBase64(blob);
+  const res = await fetch(apiUrl('/api/imagekit/upload'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName, mimeType, base64, folder }),
+  });
+  const data = await parseJsonResponse<{
+    url?: string;
+    thumbnailUrl?: string;
+    fileId?: string;
+    error?: string;
+    configured?: boolean;
+  }>(res, 'ImageKit.io upload endpoint is unavailable.');
+
+  if (!res.ok || !data.url) {
+    throw new Error(data.error || 'ImageKit.io upload failed.');
+  }
+  return {
+    url: data.url,
+    thumbnailUrl: data.thumbnailUrl,
+    fileId: data.fileId,
+  };
+}
+
+async function uploadToLocalFallback(
+  blob: Blob,
+  fileName: string,
+  mimeType: string
+): Promise<string> {
+  const base64 = await blobToBase64(blob);
 
   const res = await fetch(apiUrl('/api/uploads'), {
     method: 'POST',
@@ -98,11 +132,12 @@ async function blobToClientPreviewUrl(blob: Blob, isVideo: boolean): Promise<str
   });
 }
 
+export type ReelStorageProvider = 'imagekit' | 'firebase' | 'local' | 'client';
+
 /**
- * Uploads reel media to Firebase Storage at:
- *   reels/{USER_UID}/{REEL_ID}/video.mp4
- *   reels/{USER_UID}/{REEL_ID}/thumbnail.jpg
- * Falls back to local Express /api/uploads if Firebase Storage rules are not yet enabled.
+ * Uploads reel video/image and thumbnail using ImageKit.io as the default storage provider.
+ * Falls back cleanly to Firebase Storage -> local Express /api/uploads -> client preview URL
+ * if ImageKit.io credentials are not yet configured or unreachable.
  */
 export async function uploadReelAssets(params: {
   uid: string | null;
@@ -113,6 +148,7 @@ export async function uploadReelAssets(params: {
   videoUrl: string;
   thumbnailUrl: string;
   mediaType: 'video' | 'photo';
+  provider: ReelStorageProvider;
   usedFirebaseStorage: boolean;
 }> {
   const isVideo = params.mimeType.startsWith('video/');
@@ -125,6 +161,41 @@ export async function uploadReelAssets(params: {
     thumbBlob = params.mediaBlob;
   }
 
+  // 1. Default provider: ImageKit.io cloud video & image storage
+  try {
+    const mediaFolder = params.uid ? `reels/${params.uid}` : 'reels';
+    const uploaded = await uploadToImageKit(
+      params.mediaBlob,
+      isVideo ? `${params.reelId}_video.mp4` : `${params.reelId}_image.jpg`,
+      params.mimeType,
+      mediaFolder
+    );
+
+    let thumbnailUrl = isVideo ? uploaded.thumbnailUrl || '' : uploaded.url;
+    if (isVideo && thumbBlob && !thumbnailUrl) {
+      const thumbUploaded = await uploadToImageKit(
+        thumbBlob,
+        `${params.reelId}_thumbnail.jpg`,
+        'image/jpeg',
+        `${mediaFolder}/thumbnails`
+      ).catch(() => null);
+      if (thumbUploaded?.url) {
+        thumbnailUrl = thumbUploaded.url;
+      }
+    }
+
+    return {
+      videoUrl: uploaded.url,
+      thumbnailUrl: thumbnailUrl || (isVideo ? '' : uploaded.url),
+      mediaType,
+      provider: 'imagekit',
+      usedFirebaseStorage: false,
+    };
+  } catch {
+    // Fall back seamlessly if ImageKit.io keys are not configured yet
+  }
+
+  // 2. Secondary fallback: Firebase Storage
   if (params.uid) {
     try {
       const mediaPath = `reels/${params.uid}/${params.reelId}/${isVideo ? 'video.mp4' : 'thumbnail.jpg'}`;
@@ -148,6 +219,7 @@ export async function uploadReelAssets(params: {
         videoUrl,
         thumbnailUrl,
         mediaType,
+        provider: 'firebase',
         usedFirebaseStorage: true,
       };
     } catch {
@@ -155,6 +227,7 @@ export async function uploadReelAssets(params: {
     }
   }
 
+  // 3. Tertiary fallback: local Express /api/uploads
   try {
     const videoUrl = await uploadToLocalFallback(
       params.mediaBlob,
@@ -174,9 +247,11 @@ export async function uploadReelAssets(params: {
       videoUrl,
       thumbnailUrl,
       mediaType,
+      provider: 'local',
       usedFirebaseStorage: false,
     };
   } catch {
+    // 4. Final fallback: in-browser preview URL so creator flow never stalls
     const videoUrl = await blobToClientPreviewUrl(params.mediaBlob, isVideo);
     const thumbnailUrl = isVideo
       ? thumbBlob
@@ -188,7 +263,9 @@ export async function uploadReelAssets(params: {
       videoUrl,
       thumbnailUrl,
       mediaType,
+      provider: 'client',
       usedFirebaseStorage: false,
     };
   }
 }
+
