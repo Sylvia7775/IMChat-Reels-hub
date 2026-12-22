@@ -77,10 +77,10 @@ export function buildImchatMessageUrl(options: {
   }
 
   const fallbackText = options.videoTitle
-    ? `Hey ${options.recipientName || options.recipientHandle || ''}, saw "${options.videoTitle}" on imchat reels!`
+    ? `Hey ${options.recipientName || options.recipientHandle || ''}, saw "${options.videoTitle}" on imchat!`
     : options.recipientName || options.recipientHandle
       ? `Hey ${options.recipientName || options.recipientHandle}!`
-      : 'Hey from imchat reels!';
+      : 'Hey from imchat!';
 
   target.searchParams.set('text', (options.text || fallbackText).trim());
   target.searchParams.set('source', 'imchat_reels');

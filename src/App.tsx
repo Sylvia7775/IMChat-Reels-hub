@@ -57,6 +57,11 @@ import {
 } from './data/showcase';
 import { apiUrl, parseJsonResponse } from './lib/api';
 import {
+  loadBackgroundAppState,
+  recordBackgroundActivity,
+  saveBackgroundAppState,
+} from './lib/appCache';
+import {
   AppearanceColorId,
   applyAppearanceColor,
   loadSavedAppearanceColor,
@@ -271,9 +276,11 @@ export default function App() {
   const [guestName, setGuestName] = useState<string>(loadLocalGuestName);
   const [guestBio, setGuestBio] = useState<string>(loadLocalGuestBio);
   const [guestDismissed, setGuestDismissed] = useState<boolean>(() => Boolean(loadLocalGuestName()));
-  const [entryGateDismissed, setEntryGateDismissed] = useState<boolean>(false);
+  const initialBgState = useMemo(() => loadBackgroundAppState(), []);
+  const [entryGateDismissed, setEntryGateDismissed] = useState<boolean>(true);
   const [forceGuestPrompt, setForceGuestPrompt] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authInitialTab, setAuthInitialTab] = useState<'login' | 'signup'>('login');
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -283,7 +290,7 @@ export default function App() {
   >('videos');
   const [previousTab, setPreviousTab] = useState<Exclude<AppTab, 'messages'>>('home');
   const [messageRecipient, setMessageRecipient] = useState<MessageRecipient | null>(null);
-  const [feedFilter, setFeedFilter] = useState<FeedFilter>('trending');
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>(initialBgState.lastFeedFilter);
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [viewedCreatorId, setViewedCreatorId] = useState<string | null>(null);
 
@@ -299,10 +306,16 @@ export default function App() {
   const [userCreators, setUserCreators] = useState<CreatorItem[]>([]);
   const [myProfile, setMyProfile] = useState<CreatorItem | null>(null);
   const [followedIds, setFollowedIds] = useState<Set<string>>(
-    () => new Set(['creator_jenny_wilson', 'creator_lisa_blackp', 'creator_milan'])
+    () =>
+      new Set([
+        'creator_jenny_wilson',
+        'creator_lisa_blackp',
+        'creator_milan',
+        ...initialBgState.followedIds,
+      ])
   );
-  const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
-  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
+  const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set(initialBgState.likedIds));
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set(initialBgState.savedIds));
   const [commentsByVideo, setCommentsByVideo] =
     useState<Record<string, CommentItem[]>>(INITIAL_COMMENTS);
 
@@ -412,12 +425,69 @@ export default function App() {
     customCoversRef.current = customCoversByUid;
   }, [customCoversByUid]);
 
-  // Send all users to the Get Started page when visiting the app
+  // Silently restore email/password session cookie so signed-in users stay signed in across visits
   useEffect(() => {
-    if (authReady && !entryGateDismissed) {
-      setShowAuthModal(true);
-    }
-  }, [authReady, entryGateDismissed]);
+    let cancelled = false;
+    fetch(apiUrl('/api/imchat/session'), { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { user?: ImchatSessionUser } | null) => {
+        if (cancelled || !data?.user) return;
+        const restored = data.user;
+        setImchatSession((prev) => prev || { token: '', user: restored });
+        const customAv = customAvatarsRef.current[restored.uid];
+        const nextAvatar =
+          customAv ||
+          sanitizeMediaUrl(restored.profileImage) ||
+          '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+        setMyProfile((prev) =>
+          prev || {
+            uid: restored.uid,
+            handle: restored.username,
+            displayName: restored.displayName,
+            bio: restored.bio,
+            avatarUrl: nextAvatar,
+            coverUrl: nextAvatar,
+            category: restored.category || 'Creator',
+            followersCount: 0,
+            followingCount: 0,
+            likesCount: 0,
+          }
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Silent background persistence for preferences & interactions
+  useEffect(() => {
+    saveBackgroundAppState({
+      lastFeedFilter: feedFilter,
+      likedIds: Array.from(likedIds),
+      savedIds: Array.from(savedIds),
+      followedIds: Array.from(followedIds),
+    });
+  }, [feedFilter, likedIds, savedIds, followedIds]);
+
+  useEffect(() => {
+    if (!user && !imchatSession) return;
+    const uid = user?.uid || imchatSession?.user.uid || null;
+    const name = myProfile?.displayName || user?.displayName || imchatSession?.user.displayName || null;
+    const handle = myProfile?.handle || imchatSession?.user.username || null;
+    saveBackgroundAppState({
+      lastSignedInUid: uid,
+      lastSignedInName: name,
+      lastSignedInHandle: handle,
+    });
+  }, [user, imchatSession, myProfile?.displayName, myProfile?.handle]);
+
+  useEffect(() => {
+    recordBackgroundActivity('tab', activeTab);
+  }, [activeTab]);
+
+  // Keep entryGateDismissed referenced cleanly for modal callbacks
+  void entryGateDismissed;
 
   const syncProfileMediaFromImchat = useCallback(
     async (
@@ -1035,8 +1105,18 @@ export default function App() {
     if (user) {
       await signOut(auth);
     }
+    void fetch(apiUrl('/api/imchat/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'fetch' },
+    }).catch(() => {});
     setImchatSession(null);
     setMyProfile(null);
+    saveBackgroundAppState({
+      lastSignedInUid: null,
+      lastSignedInName: null,
+      lastSignedInHandle: null,
+    });
     setGuestDismissed(Boolean(guestName));
     setActiveTab('home');
     showToast('Signed out');
@@ -1929,7 +2009,7 @@ export default function App() {
               <span className="w-8 h-8 rounded-xl bg-[#9B1FE8] flex items-center justify-center text-white shadow-lg shadow-[#9B1FE8]/30">
                 <Play className="w-4 h-4 fill-white translate-x-0.5" />
               </span>
-              <span>imchat reels</span>
+              <span>imchat</span>
             </button>
           </div>
 
@@ -1950,8 +2030,9 @@ export default function App() {
                   onClick={() => {
                     if (id === 'profile') {
                       setViewedCreatorId(null);
-                      if (!isAuthenticated && !guestName) {
-                        setForceGuestPrompt(true);
+                      if (!isAuthenticated) {
+                        setForceGuestPrompt(false);
+                        setAuthInitialTab('login');
                         setShowAuthModal(true);
                         return;
                       }
@@ -2087,31 +2168,8 @@ export default function App() {
                   </p>
                 </div>
               </button>
-              {isGuestSession && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForceGuestPrompt(false);
-                    setShowAuthModal(true);
-                  }}
-                  className="w-full py-2 rounded-full bg-slate-200/80 dark:bg-white/8 hover:bg-slate-300/70 dark:hover:bg-white/14 text-xs font-semibold text-slate-800 dark:text-white/85 transition-colors"
-                >
-                  Log in / Sign up
-                </button>
-              )}
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setForceGuestPrompt(false);
-                setShowAuthModal(true);
-              }}
-              className="w-full py-3 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-sm font-semibold transition-colors"
-            >
-              Log in / Sign up
-            </button>
-          )}
+          ) : null}
         </div>
       </aside>
 
@@ -2154,10 +2212,10 @@ export default function App() {
               ))}
             </div>
           </header>
-        ) : activeTab === 'messages' || activeTab === 'profile' ? null : (
+        ) : activeTab === 'messages' || activeTab === 'profile' || activeTab === 'search' ? null : (
           <header className="sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-white/95 dark:bg-[#09090D]/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 lg:hidden">
             <span className="font-display text-base font-bold text-slate-900 dark:text-white">
-              imchat reels
+              imchat
             </span>
             <div className="flex items-center gap-2">
               {isAdmin && (
@@ -2174,35 +2232,25 @@ export default function App() {
                   <span>Admin</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  openMessagesPage(
-                    activeVideo
-                      ? {
-                          name: activeVideo.authorName,
-                          handle: activeVideo.authorHandle,
-                          avatarUrl: activeVideo.authorAvatar,
-                          video: activeVideo,
-                        }
-                      : undefined
-                  )
-                }
-                className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-white/10 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5"
-              >
-                <MessageSquareText className="w-3.5 h-3.5 text-[#9B1FE8] dark:text-[#D946EF]" />
-                <span>Message</span>
-              </button>
-              {!isAuthenticated && (
+              {activeTab !== 'create' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setForceGuestPrompt(false);
-                    setShowAuthModal(true);
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-[#9B1FE8] text-xs font-semibold text-white"
+                  onClick={() =>
+                    openMessagesPage(
+                      activeVideo
+                        ? {
+                            name: activeVideo.authorName,
+                            handle: activeVideo.authorHandle,
+                            avatarUrl: activeVideo.authorAvatar,
+                            video: activeVideo,
+                          }
+                        : undefined
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-white/10 text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5"
                 >
-                  Sign in
+                  <MessageSquareText className="w-3.5 h-3.5 text-[#9B1FE8] dark:text-[#D946EF]" />
+                  <span>Message</span>
                 </button>
               )}
             </div>
@@ -2251,6 +2299,13 @@ export default function App() {
                 onToggleSave={handleToggleSave}
                 onToggleFollow={handleToggleFollow}
                 onOpenComments={() => {
+                  if (!isAuthenticated) {
+                    setForceGuestPrompt(false);
+                    setAuthInitialTab('login');
+                    setShowAuthModal(true);
+                    return;
+                  }
+                  recordBackgroundActivity('comment', activeVideo.id);
                   setDrawerTab('comments');
                   setMobileSheetOpen(true);
                 }}
@@ -2460,7 +2515,7 @@ export default function App() {
 
         {/* Screen 4: Search & Discover */}
         {activeTab === 'search' && (
-          <div className="w-full max-w-5xl mx-auto px-4 pt-6 pb-24 lg:pb-10 space-y-5">
+          <div className="w-full max-w-5xl mx-auto px-4 pt-4 sm:pt-6 pb-24 lg:pb-10 space-y-4">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 dark:text-white/45 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
@@ -2468,11 +2523,11 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search creators, reels, sounds, or handles..."
-                className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+                className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-slate-50 dark:bg-[#131218] border border-slate-200 dark:border-white/10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/45 focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
 
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
               {categories.map((cat) => (
                 <button
                   key={cat}
@@ -2481,7 +2536,7 @@ export default function App() {
                   className={`px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     searchCategory === cat
                       ? 'bg-[#9B1FE8] text-white'
-                      : 'bg-slate-100 dark:bg-[#14141B] text-slate-700 dark:text-white/70 border border-slate-200 dark:border-white/10 hover:text-slate-900 dark:hover:text-white'
+                      : 'bg-slate-100 dark:bg-[#16151C] text-slate-700 dark:text-white/80 border border-slate-200 dark:border-white/10 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {cat}
@@ -2494,13 +2549,13 @@ export default function App() {
                 No reels match "{searchQuery}".
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {filteredSearchVideos.map((vid) => (
                   <button
                     key={vid.id}
                     type="button"
                     onClick={() => handleJumpToVideo(vid.id)}
-                    className="group relative aspect-[9/16] rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-left"
+                    className="group relative aspect-[3/4.3] rounded-[20px] overflow-hidden bg-slate-200 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-left"
                   >
                     {vid.mediaType === 'video' ? (
                       <video
@@ -2519,8 +2574,8 @@ export default function App() {
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
                     <div className="absolute bottom-3 left-3 right-3 space-y-0.5">
-                      <p className="text-xs font-bold text-white truncate">{vid.title}</p>
-                      <p className="text-[11px] text-white/70 truncate">
+                      <p className="text-[13px] font-bold text-white truncate">{vid.title}</p>
+                      <p className="text-[11px] text-white/75 truncate">
                         {vid.authorHandle} · {formatCompactCount(vid.likesCount)}
                       </p>
                     </div>
@@ -2660,7 +2715,15 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setDrawerTab('comments')}
+            onClick={() => {
+              if (!isAuthenticated) {
+                setForceGuestPrompt(false);
+                setAuthInitialTab('login');
+                setShowAuthModal(true);
+                return;
+              }
+              setDrawerTab('comments');
+            }}
             className={`flex-1 py-3.5 text-xs font-semibold flex items-center justify-center gap-2 border-b-2 transition-colors ${
               drawerTab === 'comments'
                 ? 'text-slate-900 dark:text-white border-[#9B1FE8]'
@@ -2775,8 +2838,9 @@ export default function App() {
           type="button"
           onClick={() => {
             setViewedCreatorId(null);
-            if (!isAuthenticated && !guestName) {
-              setForceGuestPrompt(true);
+            if (!isAuthenticated) {
+              setForceGuestPrompt(false);
+              setAuthInitialTab('login');
               setShowAuthModal(true);
               return;
             }
@@ -2809,7 +2873,16 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDrawerTab('comments')}
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      setMobileSheetOpen(false);
+                      setForceGuestPrompt(false);
+                      setAuthInitialTab('login');
+                      setShowAuthModal(true);
+                      return;
+                    }
+                    setDrawerTab('comments');
+                  }}
                   className={`px-3.5 py-1.5 rounded-full text-xs font-semibold ${
                     drawerTab === 'comments' ? 'bg-[#9B1FE8] text-white' : 'text-slate-600 dark:text-white/65'
                   }`}
@@ -2894,6 +2967,10 @@ export default function App() {
             setShowAuthModal(false);
             showToast(`Welcome, ${cleaned}`);
           }}
+          onClose={() => {
+            setForceGuestPrompt(false);
+            setShowAuthModal(false);
+          }}
           onOpenMessages={() => openMessagesPage()}
           onCloseAfterSignup={() => {
             setEntryGateDismissed(true);
@@ -2913,6 +2990,7 @@ export default function App() {
             setShowAuthModal(false);
           }}
           initialGuestName={guestName}
+          initialTab={authInitialTab}
           forceGuestNamePrompt={forceGuestPrompt}
           isSigningIn={isSigningIn}
           errorMessage={authError}

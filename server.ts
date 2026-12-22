@@ -777,9 +777,13 @@ async function startServer() {
     const origin = req.headers.origin;
     if (origin && isAllowedCorsOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Recaptcha-Token');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type,Authorization,X-Recaptcha-Token,X-Requested-With'
+      );
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -1111,6 +1115,10 @@ async function startServer() {
 
       const token = signSessionToken(uid);
       const redirectTarget = signupSource === 'imchat_app' ? 'imchat_profile' : 'reel_profile';
+      res.setHeader(
+        'Set-Cookie',
+        `imchat_session=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
 
       res.json({
         token,
@@ -1146,6 +1154,10 @@ async function startServer() {
     }
 
     const token = signSessionToken(existing.uid);
+    res.setHeader(
+      'Set-Cookie',
+      `imchat_session=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=None; Partitioned`
+    );
     // Logging in from imchat reels always redirects to her reel profile page
     res.json({
       token,
@@ -1164,10 +1176,29 @@ async function startServer() {
     });
   });
 
-  // Verify in-memory imchat bearer session
+  // Helper to read imchat_session cookie safely without extra dependencies
+  const readSessionCookie = (req: express.Request): string => {
+    const cookieHeader = req.headers.cookie || '';
+    for (const part of cookieHeader.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const k = part.slice(0, idx).trim();
+      if (k === 'imchat_session') {
+        try {
+          return decodeURIComponent(part.slice(idx + 1).trim());
+        } catch {
+          return '';
+        }
+      }
+    }
+    return '';
+  };
+
+  // Verify in-memory imchat bearer or HttpOnly cookie session
   app.get('/api/imchat/session', (req, res) => {
     const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = bearerToken || readSessionCookie(req);
     const verified = token ? verifySessionToken(token) : null;
     if (!verified) {
       res.status(401).json({ error: 'Invalid or expired session.' });
@@ -1190,6 +1221,30 @@ async function startServer() {
         signupSource: found.signupSource,
       },
     });
+  });
+
+  // Clear HttpOnly session cookie on sign out (requires same-origin header check)
+  app.post('/api/imchat/logout', (req, res) => {
+    const origin = req.headers.origin;
+    const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host || '';
+    const hasCustomHeader = Boolean(req.headers['x-requested-with']);
+    let originMatches = !origin;
+    if (origin) {
+      try {
+        originMatches = new URL(origin).host === host || isAllowedCorsOrigin(origin);
+      } catch {
+        originMatches = false;
+      }
+    }
+    if (!originMatches && !hasCustomHeader) {
+      res.status(403).json({ error: 'Origin rejected.' });
+      return;
+    }
+    res.setHeader(
+      'Set-Cookie',
+      'imchat_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
+    );
+    res.json({ ok: true });
   });
 
   // Fetch user avatar & media videos from imchat app or synced store

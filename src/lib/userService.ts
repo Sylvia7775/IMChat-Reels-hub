@@ -377,7 +377,7 @@ export async function getAuthenticatedUser(options?: {
     usernameLower: chosenPair.usernameLower,
     displayName: baseName,
     profileImage: initialAvatar,
-    bio: 'Sharing short clips and live moments on imchat reels.',
+    bio: 'Sharing short clips and live moments on imchat.',
     category: 'Creator',
     isPublic: true,
     followersCount: 0,

@@ -21,6 +21,12 @@ import {
 } from 'lucide-react';
 import { CreatorItem, VideoItem, formatCompactCount } from '../data/showcase';
 import {
+  clearBackgroundAppState,
+  isAppCacheEnabled,
+  loadBackgroundAppState,
+  setAppCacheEnabled,
+} from '../lib/appCache';
+import {
   APPEARANCE_COLORS,
   AppearanceColorId,
   getAppearanceColor,
@@ -1124,6 +1130,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </div>
 
+            {/* App Cache Row (shown inside App Appearance settings only) */}
+            <ProfileAppCacheRow />
+
             {/* Admin-Only Link to App Appearance Page */}
             {isAdmin && onOpenAdminAppearance && (
               <button
@@ -1168,3 +1177,56 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     </div>
   );
 };
+
+const ProfileAppCacheRow: React.FC = () => {
+  const [enabled, setEnabled] = useState<boolean>(isAppCacheEnabled);
+  const [activityCount, setActivityCount] = useState<number>(
+    () => loadBackgroundAppState().activityCount
+  );
+
+  const toggleCache = () => {
+    const next = !enabled;
+    setAppCacheEnabled(next);
+    setEnabled(next);
+    setActivityCount(loadBackgroundAppState().activityCount);
+  };
+
+  const clearCache = () => {
+    clearBackgroundAppState();
+    setActivityCount(0);
+  };
+
+  return (
+    <div className="rounded-2xl bg-slate-50/90 dark:bg-[#0E0E14] border border-slate-200/80 dark:border-white/10 px-4 py-3 flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-xs font-bold text-slate-900 dark:text-white">
+          App Cache
+        </p>
+        <p className="text-[11px] text-slate-500 dark:text-white/50 truncate">
+          {enabled ? `${activityCount} user activity entries saved` : 'Paused'}
+        </p>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={clearCache}
+          className="px-2.5 py-1 rounded-full bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-[11px] font-semibold text-slate-800 dark:text-white/85"
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={toggleCache}
+          className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+            enabled
+              ? 'bg-[#9B1FE8] text-white'
+              : 'bg-slate-200 dark:bg-white/10 text-slate-700 dark:text-white/70'
+          }`}
+        >
+          {enabled ? 'On' : 'Off'}
+        </button>
+      </div>
+    </div>
+  );
+};
+

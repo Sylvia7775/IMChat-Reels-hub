@@ -19,6 +19,12 @@ import {
 import { CreatorItem, VideoItem } from '../data/showcase';
 import { apiUrl, parseJsonResponse } from '../lib/api';
 import {
+  clearBackgroundAppState,
+  isAppCacheEnabled,
+  loadBackgroundAppState,
+  setAppCacheEnabled,
+} from '../lib/appCache';
+import {
   APPEARANCE_COLORS,
   AppearanceColorId,
   getAppearanceColor,
@@ -464,7 +470,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         username: profUsername.trim(),
         displayName: profDisplayName.trim(),
         profileImage: profAvatarUrl.trim(),
-        bio: profBio.trim() || 'Featured creator on imchat reels.',
+        bio: profBio.trim() || 'Featured creator on imchat.',
         category: profCategory.trim() || 'Creator',
       });
 
@@ -1528,9 +1534,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 })}
               </div>
             </div>
+
+            {/* App Cache Controls (visible inside App Appearance page only) */}
+            <AdminAppCacheCard onToast={onToast} />
           </div>
         </div>
       )}
     </div>
   );
 };
+
+const AdminAppCacheCard: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
+  const [enabled, setEnabled] = useState<boolean>(isAppCacheEnabled);
+  const [snapshot, setSnapshot] = useState(() => loadBackgroundAppState());
+
+  const handleToggle = () => {
+    const next = !enabled;
+    setAppCacheEnabled(next);
+    setEnabled(next);
+    setSnapshot(loadBackgroundAppState());
+    onToast(next ? 'App Cache enabled' : 'App Cache paused');
+  };
+
+  const handleClear = () => {
+    clearBackgroundAppState();
+    setSnapshot(loadBackgroundAppState());
+    onToast('App Cache cleared');
+  };
+
+  return (
+    <div className="rounded-3xl bg-slate-50/90 dark:bg-[#0E0E14] border border-slate-200/80 dark:border-white/10 p-4 sm:p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+            App Cache &amp; Session
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-white/55 mt-0.5">
+            {enabled
+              ? `${snapshot.activityCount} saved user activity entries · stay signed in enabled`
+              : 'Paused — preferences will not persist locally'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleToggle}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors shrink-0 ${
+            enabled
+              ? 'bg-[#9B1FE8] text-white'
+              : 'bg-slate-200 dark:bg-white/10 text-slate-700 dark:text-white/70'
+          }`}
+        >
+          {enabled ? 'Enabled' : 'Off'}
+        </button>
+      </div>
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span className="text-[11px] text-slate-500 dark:text-white/45 truncate">
+          {snapshot.lastVisitedAt
+            ? `Last updated ${new Date(snapshot.lastVisitedAt).toLocaleString()}`
+            : 'No entries stored yet'}
+        </span>
+        <button
+          type="button"
+          onClick={handleClear}
+          className="px-3 py-1.5 rounded-full bg-slate-200/80 dark:bg-white/10 hover:bg-slate-300/80 dark:hover:bg-white/15 text-[11px] font-semibold text-slate-800 dark:text-white inline-flex items-center gap-1.5 shrink-0"
+        >
+          <Trash2 className="w-3 h-3" />
+          <span>Clear</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+

@@ -270,7 +270,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
     if (captureMode === 'Text') {
       stopCamera();
       setPreviewType('text');
-      if (!title.trim()) setTitle('Late night thoughts on imchat reels');
+      if (!title.trim()) setTitle('Late night thoughts on imchat');
       return;
     }
 
