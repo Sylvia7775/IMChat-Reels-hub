@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sticker,
   Sun,
   Trash2,
   Upload,
@@ -31,6 +32,12 @@ import {
 } from '../lib/appearance';
 import { db } from '../lib/firebase';
 import { uploadReelAssets } from '../lib/reelStorage';
+import {
+  AppSticker,
+  deleteAdminSticker,
+  fetchAppStickers,
+  uploadAdminSticker,
+} from '../lib/stickers';
 import {
   adminUploadReelForUser,
   adminUpsertUserProfile,
@@ -82,7 +89,7 @@ interface AdminPanelProps {
   onProfileUploaded: (creator: CreatorItem) => void;
   onReelCreated: (video: VideoItem) => void;
   onToast: (message: string) => void;
-  initialSubTab?: 'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware';
+  initialSubTab?: 'videos' | 'upload-video' | 'profiles' | 'stickers' | 'appearance' | 'malware';
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -100,7 +107,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   initialSubTab,
 }) => {
   const [subTab, setSubTab] = useState<
-    'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware'
+    'videos' | 'upload-video' | 'profiles' | 'stickers' | 'appearance' | 'malware'
   >(initialSubTab || 'videos');
 
   useEffect(() => {
@@ -760,7 +767,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-slate-100 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-2xl p-1.5">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 bg-slate-100 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-2xl p-1.5">
         <button
           type="button"
           onClick={() => setSubTab('videos')}
@@ -783,7 +790,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }`}
         >
           <Upload className="w-4 h-4 shrink-0" />
-          <span className="truncate">Upload Video</span>
+          <span className="truncate">Upload</span>
         </button>
         <button
           type="button"
@@ -796,6 +803,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <UserPlus className="w-4 h-4 shrink-0" />
           <span className="truncate">Profiles</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('stickers')}
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            subTab === 'stickers'
+              ? 'bg-[#9B1FE8] text-white'
+              : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Sticker className="w-4 h-4 shrink-0" />
+          <span className="truncate">Stickers</span>
         </button>
         <button
           type="button"
@@ -812,7 +831,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('malware')}
-          className={`col-span-2 sm:col-span-1 py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`py-2.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             subTab === 'malware'
               ? 'bg-[#9B1FE8] text-white'
               : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white'
@@ -1540,6 +1559,138 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Tab: App Stickers (Admin upload usable in Comments, Reels chat & Messages) */}
+      {subTab === 'stickers' && <AdminStickersTab onToast={onToast} />}
+    </div>
+  );
+};
+
+const AdminStickersTab: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
+  const [stickers, setStickers] = useState<AppSticker[]>([]);
+  const [label, setLabel] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const fileRef = React.useRef<HTMLInputElement | null>(null);
+
+  const loadStickers = useCallback(async () => {
+    const list = await fetchAppStickers();
+    setStickers(list);
+  }, []);
+
+  useEffect(() => {
+    void loadStickers();
+  }, [loadStickers]);
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setUploading(true);
+    try {
+      const created = await uploadAdminSticker(file, label);
+      setStickers((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+      setLabel('');
+      onToast(`Uploaded sticker "${created.label}"`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Sticker upload failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDelete = async (stk: AppSticker) => {
+    if (stk.isDefault) return;
+    await deleteAdminSticker(stk.id);
+    setStickers((prev) => prev.filter((item) => item.id !== stk.id));
+    onToast(`Removed sticker "${stk.label}"`);
+  };
+
+  const customCount = stickers.filter((s) => !s.isDefault).length;
+
+  return (
+    <div className="max-w-3xl mx-auto space-y-5">
+      <div className="bg-white dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-[28px] p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            App Stickers
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-white/55 mt-0.5">
+            Upload PNG, WebP, GIF, or JPG stickers. Users can send them in Comments, Reels chat, and Messages.
+          </p>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
+            maxLength={40}
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Sticker name (e.g. Party Vibe)"
+            className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-slate-50 dark:bg-[#0D0D12] border border-slate-200 dark:border-white/12 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileRef.current?.click()}
+            className="px-5 py-2.5 rounded-full bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
+          >
+            <Upload className="w-4 h-4" />
+            <span>{uploading ? 'Uploading...' : 'Upload Sticker'}</span>
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/webp,image/gif,image/jpeg"
+            onChange={(e) => void handleUpload(e)}
+            className="hidden"
+          />
+        </div>
+
+        {errorMsg && (
+          <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2">
+            {errorMsg}
+          </p>
+        )}
+
+        <div className="pt-2 space-y-2.5">
+          <p className="text-xs font-semibold text-slate-600 dark:text-white/65">
+            Custom Stickers ({customCount}) · Built-in Animated ({stickers.length - customCount})
+          </p>
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
+            {stickers.map((stk) => (
+              <div
+                key={stk.id}
+                className="relative rounded-2xl bg-slate-50 dark:bg-[#0E0E14] border border-slate-200 dark:border-white/10 p-3 flex flex-col items-center gap-2"
+              >
+                {!stk.isDefault && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(stk)}
+                    aria-label={`Delete ${stk.label}`}
+                    className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-red-500/15 hover:bg-red-500 text-red-500 hover:text-white flex items-center justify-center transition-colors"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+                {stk.url ? (
+                  <img
+                    src={stk.url}
+                    alt={stk.label}
+                    className="w-14 h-14 object-contain"
+                  />
+                ) : (
+                  <span className="text-4xl leading-none">{stk.emoji || '✨'}</span>
+                )}
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-white/80 truncate w-full text-center">
+                  {stk.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

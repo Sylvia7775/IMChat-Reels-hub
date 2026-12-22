@@ -1054,6 +1054,79 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
+  // App Stickers store (public GET, admin-protected POST/DELETE)
+  const STICKERS_DATA_DIR = path.resolve(__dirname, 'data');
+  const STICKERS_FILE = path.resolve(STICKERS_DATA_DIR, 'stickers.json');
+
+  interface StoredSticker {
+    id: string;
+    label: string;
+    url: string;
+    animated: boolean;
+    createdAt: string;
+  }
+
+  const readStoredStickers = (): StoredSticker[] => {
+    try {
+      if (!fs.existsSync(STICKERS_FILE)) return [];
+      const raw = fs.readFileSync(STICKERS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? (parsed as StoredSticker[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeStoredStickers = (items: StoredSticker[]) => {
+    if (!fs.existsSync(STICKERS_DATA_DIR)) {
+      fs.mkdirSync(STICKERS_DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(STICKERS_FILE, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
+  };
+
+  app.get('/api/stickers', (_req, res) => {
+    res.json({ stickers: readStoredStickers() });
+  });
+
+  app.post('/api/stickers', requireAdminMiddleware, (req, res) => {
+    const body = (req.body || {}) as {
+      label?: unknown;
+      url?: unknown;
+      animated?: unknown;
+    };
+    const safeUrl = sanitizePublicOrLocalMediaUrl(body.url);
+    if (!safeUrl || safeUrl.startsWith('javascript:') || safeUrl.startsWith('data:')) {
+      res.status(400).json({ error: 'Provide a valid uploaded sticker image URL.' });
+      return;
+    }
+    const label =
+      typeof body.label === 'string' && body.label.trim()
+        ? body.label.trim().slice(0, 40)
+        : 'Sticker';
+    const nextSticker: StoredSticker = {
+      id: `stk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      label,
+      url: safeUrl,
+      animated: Boolean(body.animated),
+      createdAt: new Date().toISOString(),
+    };
+    const items = [nextSticker, ...readStoredStickers()];
+    writeStoredStickers(items);
+    res.status(201).json({ sticker: nextSticker });
+  });
+
+  app.delete('/api/stickers/:id', requireAdminMiddleware, (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(targetId)) {
+      res.status(400).json({ error: 'Invalid sticker ID.' });
+      return;
+    }
+    const existing = readStoredStickers();
+    const filtered = existing.filter((s) => s.id !== targetId);
+    writeStoredStickers(filtered);
+    res.json({ ok: true, deleted: existing.length - filtered.length });
+  });
+
   // Embedded imchat Login & Sign Up authentication endpoint (with scrypt + HMAC bearer session)
   app.post('/api/imchat/auth', (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;

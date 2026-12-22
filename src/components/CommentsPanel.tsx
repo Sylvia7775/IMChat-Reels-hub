@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Send,
+  Smile,
   SmilePlus,
+  Sticker,
   ThumbsDown,
   ThumbsUp,
   X,
 } from 'lucide-react';
 import { CommentItem, formatCompactCount } from '../data/showcase';
+import { AppSticker } from '../lib/stickers';
 import { MediaThumb } from './MediaThumb';
+import { StickerEmojiPicker } from './StickerEmojiPicker';
 
 const QUICK_REACTIONS = ['❤️', '🔥', '💯', '😍', '😂', '👏'] as const;
 
@@ -18,6 +22,7 @@ interface CommentEngagementState {
   myReactions: Record<string, string[]>;
   reactionCounts: Record<string, Record<string, number>>;
   repliesByParent: Record<string, CommentItem[]>;
+  stickerComments: CommentItem[];
 }
 
 const EMPTY_STATE: CommentEngagementState = {
@@ -25,6 +30,7 @@ const EMPTY_STATE: CommentEngagementState = {
   myReactions: {},
   reactionCounts: {},
   repliesByParent: {},
+  stickerComments: [],
 };
 
 function getEngagementStorageKey(videoId: string): string {
@@ -41,6 +47,7 @@ function loadEngagement(videoId: string): CommentEngagementState {
       myReactions: parsed.myReactions || {},
       reactionCounts: parsed.reactionCounts || {},
       repliesByParent: parsed.repliesByParent || {},
+      stickerComments: Array.isArray(parsed.stickerComments) ? parsed.stickerComments : [],
     };
   } catch {
     return EMPTY_STATE;
@@ -90,13 +97,40 @@ export const CommentsPanel: React.FC<CommentsPanelProps> = ({
   const [openReactionId, setOpenReactionId] = useState<string | null>(null);
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
+  const [pickerOpenTab, setPickerOpenTab] = useState<'emojis' | 'stickers' | null>(null);
 
   useEffect(() => {
     setEngagement(loadEngagement(videoId));
     setOpenReactionId(null);
     setReplyTargetId(null);
     setReplyText('');
+    setPickerOpenTab(null);
   }, [videoId]);
+
+  const handleSendStickerComment = (sticker: AppSticker) => {
+    if (onBeforeInteract && !onBeforeInteract()) return;
+    const newComment: CommentItem = {
+      id: `stk_c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      videoId,
+      authorId: 'self',
+      authorName: currentUserName || 'User',
+      authorHandle: currentUserHandle || '',
+      authorAvatar: currentUserAvatar,
+      text: sticker.emoji || sticker.label || 'Sticker',
+      sharedToWeedchat: false,
+      createdAtLabel: 'Just now',
+      likesCount: 0,
+      dislikesCount: 0,
+      reactions: {},
+      stickerUrl: sticker.url,
+      stickerLabel: sticker.label,
+    };
+    updateEngagement((prev) => ({
+      ...prev,
+      stickerComments: [newComment, ...(prev.stickerComments || [])],
+    }));
+    setPickerOpenTab(null);
+  };
 
   const updateEngagement = (
     updater: (prev: CommentEngagementState) => CommentEngagementState
@@ -248,10 +282,22 @@ export const CommentsPanel: React.FC<CommentsPanelProps> = ({
               </p>
             </div>
 
-            {/* Comment Body */}
-            <p className="text-[13px] text-slate-800 dark:text-white/90 leading-relaxed break-words pt-0.5">
-              {comment.text}
-            </p>
+            {/* Comment Body or Sticker */}
+            {comment.stickerUrl ? (
+              <img
+                src={comment.stickerUrl}
+                alt={comment.stickerLabel || 'Sticker'}
+                className="w-24 h-24 object-contain pt-1"
+              />
+            ) : comment.stickerLabel ? (
+              <span className="text-5xl leading-none inline-block pt-1 animate-[bounce_2.4s_ease-in-out_infinite]">
+                {comment.text}
+              </span>
+            ) : (
+              <p className="text-[13px] text-slate-800 dark:text-white/90 leading-relaxed break-words pt-0.5">
+                {comment.text}
+              </p>
+            )}
 
             {/* Active Emoji Reactions */}
             {activeReactionEntries.length > 0 && (
@@ -432,16 +478,29 @@ export const CommentsPanel: React.FC<CommentsPanelProps> = ({
 
       {/* Comments Thread */}
       <div className="flex-1 overflow-y-auto px-4 divide-y divide-slate-200/80 dark:divide-white/8 no-scrollbar">
-        {comments.length === 0 ? (
+        {comments.length === 0 && (engagement.stickerComments?.length || 0) === 0 ? (
           <p className="text-xs text-slate-500 dark:text-white/50 text-center py-10">
             Be the first to comment on this reel.
           </p>
         ) : (
-          comments.map((c) => renderCommentItem(c))
+          <>
+            {(engagement.stickerComments || []).map((c) => renderCommentItem(c))}
+            {comments.map((c) => renderCommentItem(c))}
+          </>
         )}
       </div>
 
-      {/* Bottom Sticky Comment Composer */}
+      {/* Animated Emoji & App Sticker Picker */}
+      {pickerOpenTab && (
+        <StickerEmojiPicker
+          initialTab={pickerOpenTab}
+          onSelectEmoji={(emoji) => onChangeCommentText(`${commentText}${emoji}`)}
+          onSelectSticker={handleSendStickerComment}
+          onClose={() => setPickerOpenTab(null)}
+        />
+      )}
+
+      {/* Bottom Sticky Comment Composer with Emoji & Sticker buttons */}
       <form
         onSubmit={onSubmitComment}
         className="p-3 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#09090D] space-y-2 shrink-0"
@@ -457,14 +516,42 @@ export const CommentsPanel: React.FC<CommentsPanelProps> = ({
             <span>Also post reply to WeedChat (imchat)</span>
           </label>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setPickerOpenTab((prev) => (prev === 'emojis' ? null : 'emojis'))
+            }
+            aria-label="Open emojis"
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+              pickerOpenTab === 'emojis'
+                ? 'bg-[#9B1FE8] text-white'
+                : 'bg-slate-100 dark:bg-[#16151C] text-slate-600 dark:text-white/75 hover:text-[#9B1FE8]'
+            }`}
+          >
+            <Smile className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setPickerOpenTab((prev) => (prev === 'stickers' ? null : 'stickers'))
+            }
+            aria-label="Open stickers"
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+              pickerOpenTab === 'stickers'
+                ? 'bg-[#9B1FE8] text-white'
+                : 'bg-slate-100 dark:bg-[#16151C] text-slate-600 dark:text-white/75 hover:text-[#9B1FE8]'
+            }`}
+          >
+            <Sticker className="w-4 h-4" />
+          </button>
           <input
             type="text"
             maxLength={300}
             value={commentText}
             onChange={(e) => onChangeCommentText(e.target.value)}
             placeholder="Add a comment..."
-            className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-slate-100 dark:bg-[#16151C] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
+            className="flex-1 min-w-0 px-3.5 py-2.5 rounded-full bg-slate-100 dark:bg-[#16151C] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/40 focus:outline-none focus:border-[#9B1FE8]"
           />
           <button
             type="submit"

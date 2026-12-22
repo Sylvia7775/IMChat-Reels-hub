@@ -286,7 +286,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [adminInitialSubTab, setAdminInitialSubTab] = useState<
-    'videos' | 'upload-video' | 'profiles' | 'appearance' | 'malware'
+    'videos' | 'upload-video' | 'profiles' | 'stickers' | 'appearance' | 'malware'
   >('videos');
   const [previousTab, setPreviousTab] = useState<Exclude<AppTab, 'messages'>>('home');
   const [messageRecipient, setMessageRecipient] = useState<MessageRecipient | null>(null);

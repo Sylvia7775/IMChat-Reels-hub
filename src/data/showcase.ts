@@ -56,6 +56,8 @@ export interface CommentItem {
   dislikesCount?: number;
   reactions?: Record<string, number>;
   replies?: CommentItem[];
+  stickerUrl?: string;
+  stickerLabel?: string;
 }
 
 export const SHOWCASE_CREATORS: CreatorItem[] = [

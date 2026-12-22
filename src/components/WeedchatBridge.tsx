@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Send,
   Settings2,
+  Smile,
 } from 'lucide-react';
 import { VideoItem } from '../data/showcase';
 import { apiUrl, parseJsonResponse } from '../lib/api';
@@ -15,6 +16,8 @@ import {
   IMCHAT_AISTUDIO_URL,
   buildImchatMessageUrl,
 } from '../lib/imchat';
+import { AppSticker } from '../lib/stickers';
+import { StickerEmojiPicker } from './StickerEmojiPicker';
 
 export interface WeedchatConfig {
   weedchatAppUrl: string;
@@ -35,6 +38,8 @@ export interface WeedchatChatMessage {
     authorHandle: string;
     thumbnailUrl?: string;
   };
+  stickerUrl?: string;
+  stickerLabel?: string;
   relayedToExternal: boolean;
   createdAt: string;
 }
@@ -77,6 +82,7 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showPicker, setShowPicker] = useState(false);
 
   useEffect(() => {
     setDraftUrl(config.weedchatAppUrl);
@@ -431,7 +437,21 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
               <span className="text-[11px] text-slate-400 dark:text-white/45 shrink-0">{msg.channel}</span>
             </div>
 
-            <p className="text-xs text-slate-700 dark:text-white/85 leading-relaxed">{msg.text}</p>
+            {msg.stickerUrl ? (
+              <div className="pt-0.5">
+                <img
+                  src={msg.stickerUrl}
+                  alt={msg.stickerLabel || 'Sticker'}
+                  className="w-24 h-24 object-contain rounded-xl"
+                />
+              </div>
+            ) : msg.stickerLabel && msg.text.length <= 4 ? (
+              <div className="pt-0.5 text-5xl leading-none select-none animate-bounce">
+                {msg.text}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-700 dark:text-white/85 leading-relaxed">{msg.text}</p>
+            )}
 
             {msg.videoCard && (
               <div className="rounded-xl bg-white dark:bg-[#121218] border border-slate-200 dark:border-white/10 p-2.5 flex items-center justify-between gap-2">
@@ -469,6 +489,34 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
         ))}
       </div>
 
+      {/* Animated Emoji & App Stickers Picker */}
+      {showPicker && (
+        <StickerEmojiPicker
+          initialTab="stickers"
+          onSelectEmoji={(emoji) => setChatText((prev) => `${prev}${emoji}`)}
+          onSelectSticker={(stk: AppSticker) => {
+            setShowPicker(false);
+            const txt = stk.emoji ? stk.emoji : stk.label;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `stk_${Date.now()}`,
+                channel: config.weedchatChannel || '#general',
+                senderHandle: isGuest ? '' : config.weedchatHandle || currentUserHandle,
+                senderName: currentUserName,
+                text: stk.url ? stk.label : txt,
+                stickerUrl: stk.url || undefined,
+                stickerLabel: stk.label,
+                relayedToExternal: false,
+                createdAt: new Date().toISOString(),
+              },
+            ]);
+            setChatText('');
+          }}
+          onClose={() => setShowPicker(false)}
+        />
+      )}
+
       {/* Chat Composer */}
       <form
         onSubmit={(e) => {
@@ -477,6 +525,18 @@ export const WeedchatBridge: React.FC<WeedchatBridgeProps> = ({
         }}
         className="p-3 border-t border-slate-200 dark:border-white/10 flex items-center gap-2"
       >
+        <button
+          type="button"
+          onClick={() => setShowPicker((v) => !v)}
+          aria-label="Open emojis and stickers"
+          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+            showPicker
+              ? 'bg-[#9B1FE8] text-white'
+              : 'bg-slate-100 dark:bg-[#16151C] text-slate-600 dark:text-white/75 hover:text-[#9B1FE8]'
+          }`}
+        >
+          <Smile className="w-4 h-4 animate-[pulse_3s_ease-in-out_infinite]" />
+        </button>
         <input
           type="text"
           maxLength={300}
