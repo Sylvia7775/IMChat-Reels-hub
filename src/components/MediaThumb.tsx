@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Film } from 'lucide-react';
+import { parseExternalMediaUrl } from '../lib/externalMedia';
 
 interface MediaThumbProps {
   src: string;
@@ -16,11 +17,23 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
 }) => {
   const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
-    setFailed(false);
+  const resolvedSrc = useMemo(() => {
+    if (!src) return '';
+    const parsed = parseExternalMediaUrl(src);
+    if (parsed && (parsed.provider === 'youtube' || parsed.provider === 'gdrive')) {
+      return parsed.thumbnailUrl;
+    }
+    if (parsed && (parsed.provider === 'dropbox' || parsed.provider === 'direct_video')) {
+      return '';
+    }
+    return src;
   }, [src]);
 
-  if (!src || failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`bg-gradient-to-br from-[#231433] via-[#151320] to-[#0D0D12] flex flex-col items-center justify-center text-white/60 p-3 select-none ${className}`}
@@ -38,7 +51,7 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

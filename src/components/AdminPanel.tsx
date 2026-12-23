@@ -30,6 +30,7 @@ import {
   AppearanceColorId,
   getAppearanceColor,
 } from '../lib/appearance';
+import { parseExternalMediaUrl } from '../lib/externalMedia';
 import { db } from '../lib/firebase';
 import { uploadReelAssets } from '../lib/reelStorage';
 import {
@@ -271,7 +272,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const cleanTitle = behalfTitle.trim() || `${targetCreator.displayName} Reel`;
       const cleanCaption = behalfCaption.trim();
-      const cleanThumbCandidate = behalfThumbUrl.trim() || behalfVideoUrl.trim();
+      const externalBehalf = parseExternalMediaUrl(behalfVideoUrl.trim());
+      const normalizedVideoUrl = externalBehalf ? externalBehalf.playableUrl : behalfVideoUrl.trim();
+      const cleanThumbCandidate =
+        behalfThumbUrl.trim() || externalBehalf?.thumbnailUrl || normalizedVideoUrl;
       const cleanThumb =
         cleanThumbCandidate.startsWith('data:') && cleanThumbCandidate.length > 1000
           ? targetCreator.avatarUrl
@@ -279,10 +283,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             ? targetCreator.avatarUrl
             : cleanThumbCandidate;
       const mediaType: 'video' | 'photo' =
-        behalfMediaType === 'photo' ||
-        /\.(jpg|jpeg|png|webp)(\?|$)/i.test(behalfVideoUrl.trim())
-          ? 'photo'
-          : 'video';
+        externalBehalf?.mediaType === 'video'
+          ? 'video'
+          : behalfMediaType === 'photo' ||
+              /\.(jpg|jpeg|png|webp)(\?|$)/i.test(normalizedVideoUrl)
+            ? 'photo'
+            : 'video';
 
       const newReelId = await adminUploadReelForUser({
         targetUserId: targetCreator.uid,
@@ -291,7 +297,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         authorAvatar: targetCreator.avatarUrl,
         title: cleanTitle,
         caption: cleanCaption,
-        videoUrl: behalfVideoUrl.trim(),
+        videoUrl: normalizedVideoUrl,
         thumbnailUrl: cleanThumb,
         mediaType,
         visibility: behalfVisibility,
@@ -306,7 +312,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         authorAvatar: targetCreator.avatarUrl,
         title: cleanTitle,
         caption: cleanCaption,
-        mediaUrl: behalfVideoUrl.trim(),
+        mediaUrl: normalizedVideoUrl,
         thumbnailUrl: cleanThumb,
         visibility: behalfVisibility,
         mediaType,
@@ -336,7 +342,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               id: newReelId,
               title: cleanTitle,
               caption: cleanCaption,
-              videoUrl: behalfVideoUrl.trim(),
+              videoUrl: normalizedVideoUrl,
               thumbnailUrl: cleanThumb,
               mediaType,
               durationLabel: '0:15',
@@ -1363,16 +1369,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="behalf-media-url" className="block text-xs font-semibold text-slate-700 dark:text-white/80">
-                Video / Photo File or URL
-              </label>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label htmlFor="behalf-media-url" className="block text-xs font-semibold text-slate-700 dark:text-white/80">
+                  Video / Photo File or URL
+                </label>
+                {(() => {
+                  const detected = parseExternalMediaUrl(behalfVideoUrl);
+                  return detected ? (
+                    <span className="px-2 py-0.5 rounded-full bg-[#9B1FE8]/15 text-[#9B1FE8] dark:text-[#D946EF] text-[10px] font-semibold">
+                      {detected.label} detected
+                    </span>
+                  ) : null;
+                })()}
+              </div>
               <div className="flex items-center gap-2">
                 <input
                   id="behalf-media-url"
                   type="text"
                   value={behalfVideoUrl}
-                  onChange={(e) => setBehalfVideoUrl(e.target.value)}
-                  placeholder="https://.../video.mp4 or upload file"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setBehalfVideoUrl(val);
+                    const ext = parseExternalMediaUrl(val);
+                    if (ext) {
+                      setBehalfMediaType(ext.mediaType);
+                      if (ext.thumbnailUrl && !behalfThumbUrl.trim()) {
+                        setBehalfThumbUrl(ext.thumbnailUrl);
+                      }
+                    }
+                  }}
+                  placeholder="YouTube Shorts, Google Drive, Dropbox, MP4 URL, or upload"
                   className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
                 <label className="px-4 py-2.5 rounded-xl bg-[#9B1FE8] hover:bg-[#AD38F5] text-xs font-semibold text-white cursor-pointer inline-flex items-center gap-1.5 shrink-0">
@@ -1386,6 +1412,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </label>
               </div>
+              <p className="text-[11px] text-slate-500 dark:text-white/50">
+                Supports YouTube Shorts, Google Drive (&ldquo;Anyone with the link&rdquo;), Dropbox share links, and direct MP4/image URLs.
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

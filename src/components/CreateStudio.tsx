@@ -15,6 +15,7 @@ import {
 import { collection, doc } from 'firebase/firestore';
 import { apiUrl, parseJsonResponse } from '../lib/api';
 import { db, formatFriendlyError } from '../lib/firebase';
+import { parseExternalMediaUrl } from '../lib/externalMedia';
 import { executeRecaptcha } from '../lib/recaptcha';
 import { uploadReelAssets } from '../lib/reelStorage';
 import { MediaThumb } from './MediaThumb';
@@ -104,6 +105,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
   const [caption, setCaption] = useState('');
   const [soundTitle, setSoundTitle] = useState('Fall in love with you...');
   const [importUrl, setImportUrl] = useState('');
+  const [importSource, setImportSource] = useState<'youtube' | 'gdrive' | 'dropbox' | 'direct'>('youtube');
   const [importingUrl, setImportingUrl] = useState(false);
   const [shareToWeedchat, setShareToWeedchat] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -208,14 +210,53 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
   const handleImportFromUrl = async () => {
     const trimmed = importUrl.trim();
     if (!trimmed) {
-      setStatusError('Paste a video URL from www.imchat.im, AI Studio, or a direct MP4/WebM link.');
+      const hint =
+        importSource === 'youtube'
+          ? 'Paste a YouTube Shorts link (e.g. https://youtube.com/shorts/...).'
+          : importSource === 'gdrive'
+            ? 'Paste a shared Google Drive video link (Anyone with the link).'
+            : importSource === 'dropbox'
+              ? 'Paste a shared Dropbox video link.'
+              : 'Paste a video URL from www.imchat.im or a direct MP4/WebM link.';
+      setStatusError(hint);
       return;
     }
     stopCamera();
     setImportingUrl(true);
     setStatusError(null);
     try {
-      const recaptchaToken = await executeRecaptcha('import_reel_url');
+      // Handle YouTube Shorts, Google Drive, Dropbox, and direct media URLs client-side instantly
+      const external = parseExternalMediaUrl(trimmed);
+      if (external) {
+        setPreviewUrl(external.playableUrl);
+        setThumbnailUrl(external.thumbnailUrl || external.playableUrl);
+        setPreviewType(external.mediaType);
+        if (!title.trim()) {
+          setTitle(
+            external.provider === 'youtube'
+              ? 'YouTube Short'
+              : external.provider === 'gdrive'
+                ? 'Google Drive Reel'
+                : external.provider === 'dropbox'
+                  ? 'Dropbox Reel'
+                  : 'Imported Reel'
+          );
+        }
+        setImportUrl('');
+        return;
+      }
+
+      if (importSource === 'youtube') {
+        throw new Error('Enter a valid YouTube Shorts or YouTube URL (e.g. https://youtube.com/shorts/...).');
+      }
+      if (importSource === 'gdrive') {
+        throw new Error('Enter a valid Google Drive file URL (e.g. https://drive.google.com/file/d/.../view).');
+      }
+      if (importSource === 'dropbox') {
+        throw new Error('Enter a valid Dropbox share link (e.g. https://www.dropbox.com/s/.../video.mp4?dl=0).');
+      }
+
+      const recaptchaToken = await executeRecaptcha('import_reel_url').catch(() => null);
       const res = await fetch(apiUrl('/api/reels/import-url'), {
         method: 'POST',
         headers: {
@@ -230,7 +271,7 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         error?: string;
       }>(
         res,
-        'Could not import from that URL right now. Please choose a video or photo file directly.'
+        'Could not import from that URL right now. Try a YouTube Shorts, Google Drive, Dropbox, or direct MP4 link.'
       );
       if (!res.ok || !data.url) {
         throw new Error(data.error || 'Could not import video from that URL.');
@@ -265,6 +306,8 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
       setImportingUrl(false);
     }
   };
+
+  const previewExternal = parseExternalMediaUrl(previewUrl);
 
   const handleShutterPress = async () => {
     if (captureMode === 'Text') {
@@ -380,9 +423,18 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               style={{ filter: EFFECT_CSS[currentEffect] }}
               className={`w-full h-full ${fitContain ? 'object-contain bg-black' : 'object-cover'}`}
             />
+          ) : previewExternal?.isEmbed && previewExternal.embedUrl ? (
+            <iframe
+              src={previewExternal.embedUrl}
+              title={title || previewExternal.label}
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="w-full h-full border-0 bg-black"
+            />
           ) : previewType === 'video' ? (
             <video
-              src={previewUrl}
+              src={previewExternal?.provider === 'dropbox' ? previewExternal.playableUrl : previewUrl}
               autoPlay
               loop
               muted
@@ -651,11 +703,46 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
           </p>
         </div>
 
-        {/* Import Video from URL (www.imchat.im / AI Studio / Direct Video) */}
-        <div className="space-y-1.5 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 p-3.5">
-          <label htmlFor="reel-import-url" className="block text-xs font-semibold text-slate-800 dark:text-white/85">
-            Upload from URL (imchat.im / AI Studio / MP4)
-          </label>
+        {/* Share Video from URL: YouTube Shorts / Google Drive / Dropbox / Direct */}
+        <div className="space-y-2.5 rounded-2xl bg-white dark:bg-[#0D0D12] border border-slate-200 dark:border-white/10 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="reel-import-url" className="block text-xs font-semibold text-slate-800 dark:text-white/85">
+              Share Video from URL
+            </label>
+            {previewExternal && (
+              <span className="px-2 py-0.5 rounded-full bg-[#9B1FE8]/15 text-[#9B1FE8] dark:text-[#D946EF] text-[10px] font-semibold">
+                {previewExternal.label} ready
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'youtube', label: 'YouTube Shorts' },
+                { id: 'gdrive', label: 'Google Drive' },
+                { id: 'dropbox', label: 'Dropbox' },
+                { id: 'direct', label: 'Direct / imchat' },
+              ] as const
+            ).map((src) => (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => {
+                  setImportSource(src.id);
+                  setStatusError(null);
+                }}
+                className={`px-2.5 py-2 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                  importSource === src.id
+                    ? 'bg-[#9B1FE8] border-[#9B1FE8] text-white'
+                    : 'bg-slate-50 dark:bg-[#14141B] border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {src.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
               <Link2 className="w-4 h-4 text-[#9B1FE8] dark:text-[#B656F5] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -664,7 +751,15 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
                 type="url"
                 value={importUrl}
                 onChange={(e) => setImportUrl(e.target.value)}
-                placeholder="https://www.imchat.im/... or https://.../video.mp4"
+                placeholder={
+                  importSource === 'youtube'
+                    ? 'https://youtube.com/shorts/...'
+                    : importSource === 'gdrive'
+                      ? 'https://drive.google.com/file/d/.../view'
+                      : importSource === 'dropbox'
+                        ? 'https://www.dropbox.com/s/.../video.mp4?dl=0'
+                        : 'https://www.imchat.im/... or https://.../video.mp4'
+                }
                 className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
             </div>
@@ -674,11 +769,17 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
               onClick={() => void handleImportFromUrl()}
               className="px-4 py-2.5 rounded-xl bg-[#9B1FE8] hover:bg-[#AD38F5] text-white text-xs font-semibold whitespace-nowrap disabled:opacity-60 transition-colors"
             >
-              {importingUrl ? 'Importing...' : 'Import'}
+              {importingUrl ? 'Adding...' : 'Add Link'}
             </button>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-white/45">
-            Accepts video links from www.imchat.im, aistudio.google.com/apps/40ba1d3f-3721-4e80-82b0-a0232b762e35, and direct video files.
+            {importSource === 'youtube'
+              ? 'Paste any YouTube Shorts, youtu.be, or YouTube watch link to embed it right in Reels.'
+              : importSource === 'gdrive'
+                ? 'Set the file access in Google Drive to "Anyone with the link" so viewers can play it.'
+                : importSource === 'dropbox'
+                  ? 'Paste a shared Dropbox video link — it converts automatically for smooth Reels playback.'
+                  : 'Accepts video links from www.imchat.im, direct MP4/WebM files, YouTube Shorts, Google Drive, or Dropbox.'}
           </p>
         </div>
 

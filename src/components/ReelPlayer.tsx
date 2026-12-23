@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { VideoItem, formatCompactCount } from '../data/showcase';
+import { buildYouTubeEmbedUrl, parseExternalMediaUrl } from '../lib/externalMedia';
 import { MediaThumb } from './MediaThumb';
 
 interface ReelPlayerProps {
@@ -63,10 +64,22 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTapRef = useRef(0);
 
+  const externalMedia = parseExternalMediaUrl(video.mediaUrl);
+  const isEmbedVideo = Boolean(externalMedia?.isEmbed && externalMedia.embedUrl);
+  const embedFrameUrl =
+    externalMedia?.provider === 'youtube' && externalMedia.videoId
+      ? buildYouTubeEmbedUrl(externalMedia.videoId, { muted })
+      : externalMedia?.embedUrl || null;
+  const resolvedVideoSrc =
+    externalMedia?.provider === 'dropbox' ? externalMedia.playableUrl : video.mediaUrl;
+
   const isNativeVideo =
-    video.mediaType === 'video' ||
-    /\.(mp4|webm|mov)(\?|$)/i.test(video.mediaUrl) ||
-    video.mediaUrl.startsWith('blob:');
+    !isEmbedVideo &&
+    (video.mediaType === 'video' ||
+      externalMedia?.provider === 'dropbox' ||
+      externalMedia?.provider === 'direct_video' ||
+      /\.(mp4|webm|mov)(\?|$)/i.test(video.mediaUrl) ||
+      video.mediaUrl.startsWith('blob:'));
 
   useEffect(() => {
     setPlaying(true);
@@ -74,6 +87,8 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   }, [video.id]);
 
   useEffect(() => {
+    if (isEmbedVideo) return;
+
     if (isNativeVideo && videoRef.current) {
       if (playing) {
         void videoRef.current.play().catch(() => {});
@@ -95,7 +110,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
     }, stepMs);
 
     return () => window.clearInterval(timer);
-  }, [isNativeVideo, playing, muted, video.id, video.durationLabel]);
+  }, [isEmbedVideo, isNativeVideo, playing, muted, video.id, video.durationLabel]);
 
   const handleStageTap = () => {
     const now = Date.now();
@@ -117,85 +132,101 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   return (
     <div className="relative w-full h-full bg-[#101016] rounded-none lg:rounded-3xl overflow-hidden select-none shadow-2xl border-0 lg:border lg:border-white/10">
       {/* Media Surface */}
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={playing ? `Pause ${video.title}` : `Play ${video.title}`}
-        onClick={handleStageTap}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
-            e.preventDefault();
-            setPlaying((p) => !p);
-          }
-        }}
-        className="absolute inset-0 cursor-pointer focus:outline-none"
-      >
-        {isNativeVideo ? (
-          <video
-            ref={videoRef}
-            src={video.mediaUrl}
-            poster={video.thumbnailUrl || undefined}
-            loop
-            playsInline
-            muted={muted}
-            onTimeUpdate={(e) => {
-              const el = e.currentTarget;
-              if (el.duration > 0) {
-                setProgress((el.currentTime / el.duration) * 100);
-              }
-            }}
-            style={{ filter: filterStyle }}
-            className="w-full h-full object-cover"
+      {isEmbedVideo && embedFrameUrl ? (
+        <div className="absolute inset-0 bg-black">
+          <iframe
+            key={`${video.id}_${muted ? 'm' : 'u'}`}
+            src={embedFrameUrl}
+            title={video.title}
+            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+            allowFullScreen
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="w-full h-full border-0"
           />
-        ) : video.mediaType === 'text' ? (
-          <div
-            style={{ filter: filterStyle }}
-            className="w-full h-full bg-gradient-to-br from-[#2B124C] via-[#150E24] to-[#09090D] flex flex-col items-center justify-center p-8 text-center"
-          >
-            <p className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white max-w-xs leading-snug">
-              {video.title}
-            </p>
-            {video.caption && (
-              <p className="mt-4 text-sm text-white/80 max-w-xs">{video.caption}</p>
-            )}
-          </div>
-        ) : (
-          <div
-            className="w-full h-full transition-transform duration-[15000ms] ease-linear"
-            style={{
-              transform: playing ? 'scale(1.06)' : 'scale(1.0)',
-              filter: filterStyle,
-            }}
-          >
-            <MediaThumb
-              src={video.mediaUrl}
-              alt={video.title}
-              fallbackLabel={video.title}
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/70 via-black/25 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+        </div>
+      ) : (
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={playing ? `Pause ${video.title}` : `Play ${video.title}`}
+          onClick={handleStageTap}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              setPlaying((p) => !p);
+            }
+          }}
+          className="absolute inset-0 cursor-pointer focus:outline-none"
+        >
+          {isNativeVideo ? (
+            <video
+              ref={videoRef}
+              src={resolvedVideoSrc}
+              poster={video.thumbnailUrl || undefined}
+              loop
+              playsInline
+              muted={muted}
+              onTimeUpdate={(e) => {
+                const el = e.currentTarget;
+                if (el.duration > 0) {
+                  setProgress((el.currentTime / el.duration) * 100);
+                }
+              }}
+              style={{ filter: filterStyle }}
               className="w-full h-full object-cover"
             />
-          </div>
-        )}
-
-        {/* Measured Contrast Scrims */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 via-black/30 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
-
-        {/* Center Play / Pause Indicator */}
-        {!playing && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 flex items-center justify-center text-white">
-              <Play className="w-7 h-7 fill-white translate-x-0.5" />
+          ) : video.mediaType === 'text' ? (
+            <div
+              style={{ filter: filterStyle }}
+              className="w-full h-full bg-gradient-to-br from-[#2B124C] via-[#150E24] to-[#09090D] flex flex-col items-center justify-center p-8 text-center"
+            >
+              <p className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white max-w-xs leading-snug">
+                {video.title}
+              </p>
+              {video.caption && (
+                <p className="mt-4 text-sm text-white/80 max-w-xs">{video.caption}</p>
+              )}
             </div>
-          </div>
-        )}
+          ) : (
+            <div
+              className="w-full h-full transition-transform duration-[15000ms] ease-linear"
+              style={{
+                transform: playing ? 'scale(1.06)' : 'scale(1.0)',
+                filter: filterStyle,
+              }}
+            >
+              <MediaThumb
+                src={video.mediaUrl}
+                alt={video.title}
+                fallbackLabel={video.title}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
 
-        {/* Double-Tap Heart Burst */}
-        {heartBurst && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <Heart className="w-20 h-20 text-[#D946EF] fill-[#D946EF] animate-ping" />
-          </div>
-        )}
-      </div>
+          {/* Measured Contrast Scrims */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 via-black/30 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+
+          {/* Center Play / Pause Indicator */}
+          {!playing && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 flex items-center justify-center text-white">
+                <Play className="w-7 h-7 fill-white translate-x-0.5" />
+              </div>
+            </div>
+          )}
+
+          {/* Double-Tap Heart Burst */}
+          {heartBurst && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <Heart className="w-20 h-20 text-[#D946EF] fill-[#D946EF] animate-ping" />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Live Broadcast Header Strip (only when genuinely Live) */}
       {video.isLive && (
