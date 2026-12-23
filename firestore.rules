@@ -247,7 +247,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isVerifiedUser()
+            isSignedIn()
             && userId == request.auth.uid
             && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == userId
           )
@@ -261,7 +261,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isVerifiedUser()
+            isSignedIn()
             && isOwner(userId)
             && (
               (
@@ -291,7 +291,7 @@ service cloud.firestore {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
         allow list: if isOwner(userId) && existing().uid == request.auth.uid;
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(docId)
           && docId == 'settings'
@@ -299,7 +299,7 @@ service cloud.firestore {
           && isValidPrivateSettings(incoming(), userId)
           && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(userId)
           && isValidId(docId)
           && docId == 'settings'
@@ -325,7 +325,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           (
-            isVerifiedUser()
+            isSignedIn()
             && incoming().uid == request.auth.uid
             && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == username
           )
@@ -378,11 +378,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isVerifiedUser() && incoming().userId == request.auth.uid)
+          (isSignedIn() && incoming().userId == request.auth.uid)
           || isAdmin()
         );
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(reelId)
         && isValidReel(incoming(), reelId)
         && incoming().reelId == existing().reelId
@@ -411,7 +411,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(reelId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow delete: if isValidId(reelId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
 
       // 2a. Reel Comments subcollection (Master Gate checks parent /reels/{reelId})
       match /comments/{commentId} {
@@ -433,7 +433,7 @@ service cloud.firestore {
             isAdmin()
           );
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(reelId)
           && isValidId(commentId)
           && isValidReelComment(incoming(), reelId)
@@ -448,7 +448,7 @@ service cloud.firestore {
 
         allow delete: if isValidId(reelId)
           && isValidId(commentId)
-          && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+          && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
       }
     }
 
@@ -457,14 +457,14 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(followId) && existing().followerId == request.auth.uid;
       allow list: if isSignedIn() && existing().followerId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(followId)
         && isValidFollowRelation(incoming())
         && incoming().createdAt == request.time;
 
       allow update: if false;
 
-      allow delete: if isVerifiedUser() && isValidId(followId) && existing().followerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(followId) && existing().followerId == request.auth.uid;
     }
 
     // 4. Reel Likes
@@ -472,14 +472,14 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(likeId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(likeId)
         && isValidReelLike(incoming())
         && incoming().createdAt == request.time;
 
       allow update: if false;
 
-      allow delete: if isVerifiedUser() && isValidId(likeId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(likeId) && existing().userId == request.auth.uid;
     }
 
     // 5. Saved Reels
@@ -487,14 +487,14 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(saveId) && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(saveId)
         && isValidSavedReel(incoming())
         && incoming().createdAt == request.time;
 
       allow update: if false;
 
-      allow delete: if isVerifiedUser() && isValidId(saveId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(saveId) && existing().userId == request.auth.uid;
     }
 
     // 6. WeedChat / imchat Shares
@@ -502,14 +502,14 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(shareId) && existing().senderId == request.auth.uid;
       allow list: if isSignedIn() && existing().senderId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(shareId)
         && isValidWeedchatShare(incoming())
         && incoming().createdAt == request.time;
 
       allow update: if false;
 
-      allow delete: if isVerifiedUser() && isValidId(shareId) && existing().senderId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(shareId) && existing().senderId == request.auth.uid;
     }
   }
 }

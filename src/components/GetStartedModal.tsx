@@ -8,10 +8,50 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { apiUrl, parseJsonResponse } from '../lib/api';
-import { buildImchatProfileUrl } from '../lib/imchat';
+import { auth, db } from '../lib/firebase';
+import { buildImchatProfileUrl, sanitizeMediaUrl } from '../lib/imchat';
 import { executeRecaptcha } from '../lib/recaptcha';
+import { normalizeUsernamePair } from '../lib/userService';
 import { MediaThumb } from './MediaThumb';
+
+const DEFAULT_SIGNUP_AVATAR = '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
+
+function getFirebaseAuthErrorMessage(error: unknown, mode: 'login' | 'signup'): string {
+  const code = (error as { code?: string })?.code || '';
+  const map: Record<string, string> = {
+    'auth/email-already-in-use': 'Email address is already registered.',
+    'auth/invalid-email': 'Please enter a valid email address.',
+    'auth/weak-password': 'Password is too weak. Please use at least 6 characters.',
+    'auth/network-request-failed': 'Network error. Please check your connection and try again.',
+    'auth/too-many-requests': 'Too many attempts. Please try again later.',
+    'auth/operation-not-allowed':
+      'Email registration is not enabled in Firebase Console yet. Enable Email/Password under Authentication → Sign-in method, or use "Continue with Google".',
+    'auth/invalid-credential': 'Invalid email or password.',
+    'auth/wrong-password': 'Incorrect password. Please try again.',
+    'auth/user-not-found': 'No account found with this email address.',
+    'auth/user-disabled': 'This account has been disabled.',
+    'auth/unauthorized-domain': `This domain (${window.location.hostname || 'current domain'}) is not authorized in Firebase yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`,
+  };
+  if (code && map[code]) return map[code];
+  if (error instanceof Error && error.message) {
+    const msg = error.message;
+    for (const [k, v] of Object.entries(map)) {
+      if (msg.includes(k)) return v;
+    }
+    return msg;
+  }
+  return mode === 'signup'
+    ? 'Registration failed. Please try again.'
+    : 'Sign in failed. Please try again.';
+}
 
 export interface ImchatSessionUser {
   uid: string;
@@ -78,10 +118,12 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
   const [signupUsername, setSignupUsername] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [signupAvatar, setSignupAvatar] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localSuccess, setLocalSuccess] = useState<string | null>(null);
   const [imchatRedirectState, setImchatRedirectState] = useState<{
     username: string;
     profileUrl: string;
@@ -116,10 +158,66 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setLocalError(null);
+    setLocalSuccess(null);
+
+    const identifier = loginIdentifier.trim();
+    if (!identifier || !loginPassword) {
+      setLocalError('Please enter your email and password.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const recaptchaToken = await executeRecaptcha('imchat_login');
+      if (identifier.includes('@')) {
+        const credential = await signInWithEmailAndPassword(auth, identifier, loginPassword);
+        const fbUser = credential.user;
+        const fallbackPair = normalizeUsernamePair(
+          fbUser.displayName || fbUser.email?.split('@')[0] || 'creator',
+          `user_${fbUser.uid.slice(0, 6)}`
+        );
+        let sessionUser: ImchatSessionUser = {
+          uid: fbUser.uid,
+          email: fbUser.email || identifier,
+          username: fallbackPair.username,
+          displayName: fbUser.displayName || fallbackPair.username.replace(/^@/, ''),
+          profileImage: sanitizeMediaUrl(fbUser.photoURL) || DEFAULT_SIGNUP_AVATAR,
+          bio: 'Sharing short clips and live moments on imchat.',
+          category: 'Creator',
+          signupSource: 'imchat_reels',
+        };
+
+        try {
+          const snap = await getDoc(doc(db, 'users', fbUser.uid));
+          if (snap.exists()) {
+            const d = snap.data() as Record<string, unknown>;
+            sessionUser = {
+              ...sessionUser,
+              username: String(d.username || sessionUser.username),
+              displayName: String(d.displayName || sessionUser.displayName),
+              profileImage:
+                sanitizeMediaUrl(String(d.profileImage || '')) || sessionUser.profileImage,
+              bio: String(d.bio || sessionUser.bio),
+              category: String(d.category || sessionUser.category),
+            };
+          }
+        } catch {
+          // Proceed with Auth user info if Firestore read is temporarily unavailable
+        }
+
+        const token = await fbUser.getIdToken().catch(() => '');
+        onImchatAuthSuccess({
+          token,
+          user: sessionUser,
+          redirectTarget: 'reel_profile',
+          imchatProfileUrl: buildImchatProfileUrl(sessionUser.username),
+        });
+        return;
+      }
+
+      // Username-based sign-in fallback when backend API is available
+      const recaptchaToken = await executeRecaptcha('imchat_login').catch(() => null);
       const res = await fetch(apiUrl('/api/imchat/auth'), {
         method: 'POST',
         credentials: 'include',
@@ -130,8 +228,8 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
         },
         body: JSON.stringify({
           mode: 'login',
-          email: loginIdentifier.includes('@') ? loginIdentifier.trim() : '',
-          username: !loginIdentifier.includes('@') ? loginIdentifier.trim() : '',
+          email: '',
+          username: identifier,
           password: loginPassword,
           recaptchaToken,
         }),
@@ -139,15 +237,11 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
       const data = await parseJsonResponse<{
         token?: string;
         user?: ImchatSessionUser;
-        redirectTarget?: 'reel_profile' | 'imchat_profile';
         imchatProfileUrl?: string;
         error?: string;
-      }>(
-        res,
-        'Unable to sign in right now. Please try "Continue with Google" or try again shortly.'
-      );
+      }>(res, 'Please sign in with your email address instead of your @username.');
       if (!res.ok || !data.token || !data.user) {
-        throw new Error(data.error || 'Login failed.');
+        throw new Error(data.error || 'Please sign in with your email address.');
       }
       onImchatAuthSuccess({
         token: data.token,
@@ -157,7 +251,7 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
           data.imchatProfileUrl || buildImchatProfileUrl(data.user.username),
       });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to log in.');
+      setLocalError(getFirebaseAuthErrorMessage(err, 'login'));
     } finally {
       setSubmitting(false);
     }
@@ -165,58 +259,117 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
 
   const handleSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setLocalError(null);
+    setLocalSuccess(null);
+
+    const displayName = signupName.trim().slice(0, 60);
+    const email = signupEmail.trim().slice(0, 200);
+    const password = signupPassword;
+    const confirmPassword = signupConfirmPassword;
+
+    if (!displayName || !signupUsername.trim() || !email || !password) {
+      setLocalError('Please complete all required fields.');
+      return;
+    }
+    if (password.length < 6) {
+      setLocalError('Password must contain at least 6 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setLocalError('Passwords do not match.');
+      return;
+    }
+
+    const pair = normalizeUsernamePair(signupUsername, displayName || 'creator');
+    const cleanAvatar = sanitizeMediaUrl(signupAvatar.trim()) || DEFAULT_SIGNUP_AVATAR;
+
     setSubmitting(true);
     try {
-      // Execute silently in background without showing any key or broken banner
-      const recaptchaToken = await executeRecaptcha('imchat_signup', {
-        loadIfMissing: true,
-      }).catch(() => null);
+      // Create Firebase Auth account directly (works on both AI Studio and Vercel)
+      const credential = await createUserWithEmailAndPassword(auth, email, password);
+      const fbUser = credential.user;
 
-      const res = await fetch(apiUrl('/api/imchat/auth'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'fetch',
-          ...(recaptchaToken ? { 'X-Recaptcha-Token': recaptchaToken } : {}),
-        },
-        body: JSON.stringify({
-          mode: 'signup',
-          displayName: signupName.trim(),
-          username: signupUsername.trim(),
-          email: signupEmail.trim(),
-          password: signupPassword,
-          avatarUrl: signupAvatar.trim(),
-          signupSource: 'imchat_reels',
-          recaptchaToken,
-        }),
-      });
-      const data = await parseJsonResponse<{
-        token?: string;
-        user?: ImchatSessionUser;
-        redirectTarget?: 'reel_profile' | 'imchat_profile';
-        imchatProfileUrl?: string;
-        error?: string;
-      }>(
-        res,
-        'Unable to complete sign up right now. Please try "Continue with Google" or try again shortly.'
-      );
-      if (!res.ok || !data.token || !data.user) {
-        throw new Error(data.error || 'Sign up failed.');
+      await updateProfile(fbUser, {
+        displayName,
+        ...(cleanAvatar && !cleanAvatar.startsWith('/src/') && cleanAvatar.length <= 1000
+          ? { photoURL: cleanAvatar }
+          : {}),
+      }).catch(() => {});
+
+      // Resolve unique username reservation safely
+      let chosenPair = pair;
+      try {
+        const takenSnap = await getDoc(doc(db, 'usernames', chosenPair.usernameLower));
+        if (takenSnap.exists() && takenSnap.data()?.uid !== fbUser.uid) {
+          chosenPair = normalizeUsernamePair(
+            `${pair.usernameLower}_${fbUser.uid.slice(0, 4)}`,
+            `user_${fbUser.uid.slice(0, 6)}`
+          );
+        }
+      } catch {
+        // Proceed with requested handle
       }
 
-      const targetProfileUrl =
-        data.imchatProfileUrl || buildImchatProfileUrl(data.user.username);
+      // Atomically create Firestore public profile + username reservation
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', fbUser.uid), {
+          uid: fbUser.uid,
+          username: chosenPair.username,
+          usernameLower: chosenPair.usernameLower,
+          displayName,
+          profileImage: cleanAvatar.slice(0, 1000),
+          bio: 'Sharing short clips and live moments on imchat.',
+          category: 'Creator',
+          isPublic: true,
+          followersCount: 0,
+          followingCount: 0,
+          likesCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'usernames', chosenPair.usernameLower), {
+          uid: fbUser.uid,
+          username: chosenPair.username,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch {
+        // Never block signup completion if Firestore quota is hit; account is created in Auth
+      }
 
-      onImchatAuthSuccess({
-        token: data.token,
-        user: data.user,
-        redirectTarget: 'reel_profile',
-        imchatProfileUrl: targetProfileUrl,
-      });
+      // Send verification email quietly in the background without blocking onboarding
+      void sendEmailVerification(fbUser).catch(() => {});
+
+      const sessionUser: ImchatSessionUser = {
+        uid: fbUser.uid,
+        email: fbUser.email || email,
+        username: chosenPair.username,
+        displayName,
+        profileImage: cleanAvatar,
+        bio: 'Sharing short clips and live moments on imchat.',
+        category: 'Creator',
+        signupSource: 'imchat_reels',
+      };
+
+      const token = await fbUser.getIdToken().catch(() => '');
+      const targetProfileUrl = buildImchatProfileUrl(chosenPair.username);
+
+      setLocalSuccess('Welcome to imchat! Account created successfully.');
+      setSignupPassword('');
+      setSignupConfirmPassword('');
+
+      window.setTimeout(() => {
+        onImchatAuthSuccess({
+          token,
+          user: sessionUser,
+          redirectTarget: 'reel_profile',
+          imchatProfileUrl: targetProfileUrl,
+        });
+      }, 600);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to complete sign up.');
+      setLocalError(getFirebaseAuthErrorMessage(err, 'signup'));
     } finally {
       setSubmitting(false);
     }
@@ -305,6 +458,12 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
           {combinedError && (
             <div className="rounded-2xl bg-red-500/15 border border-red-500/30 px-4 py-3 text-xs text-red-200 text-center break-words leading-relaxed">
               {combinedError}
+            </div>
+          )}
+
+          {localSuccess && (
+            <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-xs text-emerald-200 text-center break-words leading-relaxed">
+              {localSuccess}
             </div>
           )}
 
@@ -519,6 +678,21 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
                   value={signupPassword}
                   onChange={(e) => setSignupPassword(e.target.value)}
                   placeholder="Create password (6+ characters)"
+                  className="w-full pl-10 pr-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/12 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
+                />
+              </div>
+
+              <div className="relative">
+                <Lock className="w-4 h-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={signupConfirmPassword}
+                  onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                  placeholder="Confirm password"
                   className="w-full pl-10 pr-4 py-3 rounded-2xl bg-[#0D0D12] border border-white/12 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
                 />
               </div>

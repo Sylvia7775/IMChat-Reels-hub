@@ -693,9 +693,14 @@ export default function App() {
     return () => window.removeEventListener('message', onPartnerMessage);
   }, [imchatSession?.user.uid, showToast, syncProfileMediaFromImchat, user?.uid]);
 
-  // Load Firestore data ONLY when authReady && user is authenticated
+  const hydratedUidRef = useRef<string | null>(null);
+  const loadedCommentReelsRef = useRef<Set<string>>(new Set());
+  const quotaHitRef = useRef<boolean>(false);
+
+  // Load Firestore data ONLY when authReady && user is authenticated (once per UID per session)
   useEffect(() => {
     if (!authReady || !user) {
+      hydratedUidRef.current = null;
       setUserVideos(loadLocalFallbackReels());
       setUserCreators([]);
       if (!imchatSession) {
@@ -705,6 +710,10 @@ export default function App() {
     }
 
     const uid = user.uid;
+    if (hydratedUidRef.current === uid || quotaHitRef.current) {
+      return;
+    }
+    hydratedUidRef.current = uid;
 
     const hydrateUserWorkspace = async () => {
       // 1. Ensure user's public profile exists via getAuthenticatedUser() + atomic usernames/{usernameLower}
@@ -717,9 +726,10 @@ export default function App() {
 
       let quotaNoticeShown = false;
       const notifyQuotaOnce = () => {
+        quotaHitRef.current = true;
         if (!quotaNoticeShown) {
           quotaNoticeShown = true;
-          showToast('Daily database quota reached — showing local data for now.');
+          showToast('Showing cached data while database quota resets.');
         }
       };
 
@@ -744,7 +754,8 @@ export default function App() {
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
           notifyQuotaOnce();
-        } else if (user.emailVerified) {
+          return; // Stop issuing remaining Firestore queries once quota is hit
+        } else if (user) {
           console.warn('Profile load deferred:', err);
         }
       }
@@ -769,6 +780,7 @@ export default function App() {
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
           notifyQuotaOnce();
+          return;
         } else {
           console.warn('Settings load deferred:', settingsPath, err);
         }
@@ -779,7 +791,7 @@ export default function App() {
         const creatorsQ = query(
           collection(db, 'users'),
           where('isPublic', '==', true),
-          limit(30)
+          limit(20)
         );
         const creatorSnaps = await getDocs(creatorsQ);
         const loadedCreators: CreatorItem[] = creatorSnaps.docs.map((d) => {
@@ -804,20 +816,20 @@ export default function App() {
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
           notifyQuotaOnce();
+          return;
         } else {
           console.warn('Creators list deferred:', err);
         }
       }
 
-      // 4. Load public reels + current user's own reels (and all reels if admin) from reels/{REEL_ID}
+      // 4. Load reels (single deduplicated query for admin, bounded public + own queries for users)
       try {
-        const reelQueries = [
-          getDocs(query(collection(db, 'reels'), where('visibility', '==', 'public'), limit(30))),
-          getDocs(query(collection(db, 'reels'), where('userId', '==', uid), limit(30))),
-        ];
-        if (isAdminUser(user.email, user.emailVerified)) {
-          reelQueries.push(getDocs(query(collection(db, 'reels'), limit(80))));
-        }
+        const reelQueries = isAdminUser(user.email, user.emailVerified)
+          ? [getDocs(query(collection(db, 'reels'), limit(40)))]
+          : [
+              getDocs(query(collection(db, 'reels'), where('visibility', '==', 'public'), limit(20))),
+              getDocs(query(collection(db, 'reels'), where('userId', '==', uid), limit(20))),
+            ];
         const reelResults = await Promise.all(reelQueries);
 
         const reelMap = new Map<string, { item: VideoItem; createdAtMs: number }>();
@@ -868,6 +880,7 @@ export default function App() {
         if (isFirestoreQuotaError(err)) {
           notifyQuotaOnce();
           setUserVideos(loadLocalFallbackReels());
+          return;
         } else {
           console.warn('Reels list deferred:', err);
         }
@@ -876,9 +889,9 @@ export default function App() {
       // 5. Load user follows, reel likes, saved reels
       try {
         const [followSnaps, likeSnaps, saveSnaps] = await Promise.all([
-          getDocs(query(collection(db, 'follows'), where('followerId', '==', uid), limit(100))),
-          getDocs(query(collection(db, 'reel_likes'), where('userId', '==', uid), limit(100))),
-          getDocs(query(collection(db, 'saved_reels'), where('userId', '==', uid), limit(100))),
+          getDocs(query(collection(db, 'follows'), where('followerId', '==', uid), limit(50))),
+          getDocs(query(collection(db, 'reel_likes'), where('userId', '==', uid), limit(50))),
+          getDocs(query(collection(db, 'saved_reels'), where('userId', '==', uid), limit(50))),
         ]);
 
         const fSet = new Set<string>(['creator_jenny_wilson', 'creator_lisa_blackp']);
@@ -974,21 +987,30 @@ export default function App() {
   const clampedIndex = Math.min(activeVideoIndex, Math.max(0, feedVideos.length - 1));
   const activeVideo = feedVideos[clampedIndex] || allVideos[0] || null;
 
-  // Load Firestore comments for non-showcase active reel
+  // Load Firestore comments for non-showcase active reel (cached per reel ID, primitive deps)
+  const activeVideoId = activeVideo?.id || '';
+  const activeVideoIsShowcase = Boolean(activeVideo?.isShowcase);
+  const currentUserUid = user?.uid || '';
+
   useEffect(() => {
-    if (!authReady || !user || !activeVideo || activeVideo.isShowcase) return;
-    const vid = activeVideo.id;
-    const path = `reels/${vid}/comments`;
+    if (!authReady || !currentUserUid || !activeVideoId || activeVideoIsShowcase || quotaHitRef.current) {
+      return;
+    }
+    if (loadedCommentReelsRef.current.has(activeVideoId)) {
+      return;
+    }
+    loadedCommentReelsRef.current.add(activeVideoId);
+
     const loadComments = async () => {
       try {
         const snap = await getDocs(
-          query(collection(db, 'reels', vid, 'comments'), orderBy('createdAt', 'desc'), limit(40))
+          query(collection(db, 'reels', activeVideoId, 'comments'), orderBy('createdAt', 'desc'), limit(25))
         );
         const list: CommentItem[] = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
           return {
             id: d.id,
-            videoId: vid,
+            videoId: activeVideoId,
             authorId: String(data.userId || ''),
             authorName: String(data.authorName || 'Creator'),
             authorHandle: String(data.username || '@creator'),
@@ -997,13 +1019,18 @@ export default function App() {
             createdAtLabel: 'Just now',
           };
         });
-        setCommentsByVideo((prev) => ({ ...prev, [vid]: list }));
+        setCommentsByVideo((prev) => ({ ...prev, [activeVideoId]: list }));
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, path);
+        if (isFirestoreQuotaError(err)) {
+          quotaHitRef.current = true;
+          return;
+        }
+        loadedCommentReelsRef.current.delete(activeVideoId);
+        console.warn('Comments load deferred:', `reels/${activeVideoId}/comments`, err);
       }
     };
     void loadComments();
-  }, [authReady, user, activeVideo]);
+  }, [authReady, currentUserUid, activeVideoId, activeVideoIsShowcase]);
 
   // Keyboard navigation on Home Feed
   useEffect(() => {
@@ -1131,7 +1158,7 @@ export default function App() {
       return next;
     });
 
-    if (!user || !user.emailVerified) {
+    if (!user) {
       showToast(currentlyFollowing ? `Unfollowed ${targetHandle}` : `Following ${targetHandle}`);
       return;
     }
@@ -1173,7 +1200,7 @@ export default function App() {
       );
     }
 
-    if (!user || !user.emailVerified) return;
+    if (!user) return;
 
     const likeId = `${user.uid}_${video.id}`;
     try {
@@ -1207,7 +1234,7 @@ export default function App() {
     });
     showToast(currentlySaved ? 'Removed from Saved' : 'Saved to your profile');
 
-    if (!user || !user.emailVerified) return;
+    if (!user) return;
 
     const saveId = `${user.uid}_${video.id}`;
     try {
@@ -1226,7 +1253,7 @@ export default function App() {
   };
 
   const handlePublishReel = async (draft: NewVideoDraft) => {
-    const isFirebaseVerified = Boolean(user && user.emailVerified);
+    const isFirebaseSignedIn = Boolean(user);
     const activeUid = user?.uid || imchatSession?.user.uid;
     if (!activeUid) {
       setShowAuthModal(true);
@@ -1246,7 +1273,7 @@ export default function App() {
       : `reel_${Date.now()}`;
 
     let savedLocallyOnly = false;
-    if (isFirebaseVerified && user) {
+    if (isFirebaseSignedIn && user) {
       try {
         const uploaded = await uploadReel({
           reelId: targetReelId,
@@ -1376,7 +1403,7 @@ export default function App() {
     setWeedchatConfig(next);
     localStorage.setItem('velvetreel_weedchat_config', JSON.stringify(next));
 
-    if (!user || !user.emailVerified) {
+    if (!user) {
       showToast('imchat settings saved locally');
       return;
     }
@@ -1408,7 +1435,7 @@ export default function App() {
     deliveryStatus: 'relayed' | 'queued' | 'deep_link'
   ) => {
     showToast(`Shared "${video.title}" to imchat (${weedchatConfig.weedchatChannel || '#general'})`);
-    if (!user || !user.emailVerified) return;
+    if (!user) return;
 
     try {
       await addDoc(collection(db, 'weedchat_shares'), {
@@ -1500,7 +1527,7 @@ export default function App() {
       }).catch(() => {});
     }
 
-    if (user && user.emailVerified && !activeVideo.isShowcase) {
+    if (user && !activeVideo.isShowcase) {
       try {
         await addDoc(collection(db, 'reels', activeVideo.id, 'comments'), {
           reelId: activeVideo.id,
@@ -1564,7 +1591,6 @@ export default function App() {
 
     if (
       user &&
-      user.emailVerified &&
       effectiveUid === user.uid &&
       !nextUrl.startsWith('data:') &&
       nextUrl.length <= 1000
@@ -1700,7 +1726,7 @@ export default function App() {
     let finalHandle = nextHandle;
     let finalName = cleanName;
 
-    if (user && user.emailVerified) {
+    if (user) {
       const updated = await updateUserProfileWithHandle({
         uid: user.uid,
         displayName: cleanName,

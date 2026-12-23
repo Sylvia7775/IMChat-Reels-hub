@@ -226,18 +226,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const isPhoto = file.type.startsWith('image/');
       const uploaded = await uploadReelAssets({
-        uid: behalfCreatorId || currentUser?.uid || null,
+        uid: currentUser?.uid || behalfCreatorId || null,
         reelId: `admin_${Date.now()}`,
         mediaBlob: file,
         mimeType: file.type || (isPhoto ? 'image/jpeg' : 'video/mp4'),
       });
       setBehalfVideoUrl(uploaded.videoUrl);
-      if (uploaded.thumbnailUrl) setBehalfThumbUrl(uploaded.thumbnailUrl);
+      if (uploaded.thumbnailUrl && !(uploaded.thumbnailUrl.startsWith('data:') && uploaded.thumbnailUrl.length > 1000)) {
+        setBehalfThumbUrl(uploaded.thumbnailUrl);
+      } else {
+        setBehalfThumbUrl('');
+      }
       setBehalfMediaType(isPhoto ? 'photo' : 'video');
       if (!behalfTitle.trim()) {
         setBehalfTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 80));
       }
-      onToast(`${isPhoto ? 'Photo' : 'Video'} uploaded cleanly`);
+      if (uploaded.provider === 'client') {
+        setBehalfStatusMsg(
+          'Cloud upload storage is not configured on this host yet. Media loaded as a local preview — paste a direct https:// video URL for permanent playback across devices.'
+        );
+      }
+      onToast(`${isPhoto ? 'Photo' : 'Video'} ready`);
       void loadAdminData();
     } catch (err) {
       setBehalfStatusMsg(err instanceof Error ? err.message : 'Media upload failed.');
@@ -262,7 +271,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const cleanTitle = behalfTitle.trim() || `${targetCreator.displayName} Reel`;
       const cleanCaption = behalfCaption.trim();
-      const cleanThumb = behalfThumbUrl.trim() || behalfVideoUrl.trim();
+      const cleanThumbCandidate = behalfThumbUrl.trim() || behalfVideoUrl.trim();
+      const cleanThumb =
+        cleanThumbCandidate.startsWith('data:') && cleanThumbCandidate.length > 1000
+          ? targetCreator.avatarUrl
+          : cleanThumbCandidate.startsWith('blob:')
+            ? targetCreator.avatarUrl
+            : cleanThumbCandidate;
       const mediaType: 'video' | 'photo' =
         behalfMediaType === 'photo' ||
         /\.(jpg|jpeg|png|webp)(\?|$)/i.test(behalfVideoUrl.trim())

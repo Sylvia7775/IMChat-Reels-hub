@@ -189,7 +189,7 @@ export async function updateUserProfileWithHandle(input: {
   profileImage?: string;
 }): Promise<{ username: string; usernameLower: string; displayName: string }> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified || user.uid !== input.uid) {
+  if (!user || user.uid !== input.uid) {
     const pair = normalizeUsernamePair(input.handle, 'user');
     return {
       username: pair.username,
@@ -311,7 +311,7 @@ export async function getAuthenticatedUser(options?: {
       (!isStaticPlaceholder && storedAvatar) || googlePhoto || storedAvatar || DEFAULT_AVATAR;
 
     // Backfill legacy profiles created before usernameLower was introduced
-    if (!data.usernameLower && user.emailVerified) {
+    if (!data.usernameLower) {
       try {
         const usernameRef = doc(db, 'usernames', pair.usernameLower);
         const existingReservation = await getDoc(usernameRef);
@@ -348,10 +348,6 @@ export async function getAuthenticatedUser(options?: {
     };
     profileCache.set(uid, { profile: resolvedProfile, cachedAt: Date.now() });
     return resolvedProfile;
-  }
-
-  if (!user.emailVerified) {
-    throw new Error('Verified email required to create a Firestore user profile.');
   }
 
   const baseName = (user.displayName || user.email?.split('@')[0] || 'Creator').slice(0, 60);
@@ -414,8 +410,8 @@ export async function uploadReel(input: UploadReelInput): Promise<{
   profile: AuthenticatedUserProfile;
 }> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with a verified account to publish to Firestore.');
+  if (!user) {
+    throw new Error('Sign in with an account to publish to Firestore.');
   }
 
   let profile: AuthenticatedUserProfile;
@@ -447,17 +443,35 @@ export async function uploadReel(input: UploadReelInput): Promise<{
     ? input.reelId
     : doc(collection(db, 'reels')).id;
 
+  const safeAuthorAvatar = (() => {
+    const cleaned = sanitizeMediaUrl(input.authorAvatar || profile.profileImage) || DEFAULT_AVATAR;
+    return cleaned.startsWith('data:') && cleaned.length > 1000
+      ? DEFAULT_AVATAR
+      : cleaned.slice(0, 1000);
+  })();
+  const safeVideoUrl = (() => {
+    const raw = input.videoUrl.trim();
+    if (!raw) return DEFAULT_AVATAR;
+    return raw.startsWith('data:') && raw.length > 1000 ? DEFAULT_AVATAR : raw.slice(0, 1000);
+  })();
+  const safeThumbUrl = (() => {
+    const raw = (input.thumbnailUrl || '').trim();
+    if (!raw) return safeVideoUrl.startsWith('blob:') ? safeAuthorAvatar : safeVideoUrl;
+    if (raw.startsWith('data:') && raw.length > 1000) return safeAuthorAvatar;
+    return raw.slice(0, 1000);
+  })();
+
   try {
     await setDoc(doc(db, 'reels', reelId), {
       reelId,
       userId: user.uid,
-      username: profile.username,
-      usernameLower: profile.usernameLower,
+      username: profile.username.slice(0, 40),
+      usernameLower: profile.usernameLower.slice(0, 40),
       authorName: (input.authorName || profile.displayName).slice(0, 60),
-      authorAvatar: (input.authorAvatar || profile.profileImage).slice(0, 1000),
+      authorAvatar: safeAuthorAvatar,
       title: input.title.slice(0, 160),
-      videoUrl: input.videoUrl.slice(0, 1000),
-      thumbnailUrl: (input.thumbnailUrl || input.videoUrl).slice(0, 1000),
+      videoUrl: safeVideoUrl,
+      thumbnailUrl: safeThumbUrl,
       caption: input.caption.slice(0, 300),
       visibility: input.visibility || 'public',
       mediaType: input.mediaType || 'video',
@@ -586,18 +600,38 @@ export async function adminUploadReelForUser(input: {
 
   const pair = normalizeUsernamePair(input.username, 'creator');
   const reelId = doc(collection(db, 'reels')).id;
+  const safeTargetUid =
+    (input.targetUserId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) ||
+    adminUser.uid;
+  const safeAuthorAvatar = (() => {
+    const cleaned = sanitizeMediaUrl(input.authorAvatar) || DEFAULT_AVATAR;
+    return cleaned.startsWith('data:') && cleaned.length > 1000
+      ? DEFAULT_AVATAR
+      : cleaned.slice(0, 1000);
+  })();
+  const safeVideoUrl = (() => {
+    const raw = input.videoUrl.trim();
+    if (!raw) return DEFAULT_AVATAR;
+    return raw.startsWith('data:') && raw.length > 1000 ? safeAuthorAvatar : raw.slice(0, 1000);
+  })();
+  const safeThumbUrl = (() => {
+    const raw = (input.thumbnailUrl || '').trim();
+    if (!raw) return safeVideoUrl.startsWith('blob:') ? safeAuthorAvatar : safeVideoUrl;
+    if (raw.startsWith('data:') && raw.length > 1000) return safeAuthorAvatar;
+    return raw.slice(0, 1000);
+  })();
 
   try {
     await setDoc(doc(db, 'reels', reelId), {
       reelId,
-      userId: input.targetUserId,
-      username: pair.username,
-      usernameLower: pair.usernameLower,
+      userId: safeTargetUid,
+      username: pair.username.slice(0, 40),
+      usernameLower: pair.usernameLower.slice(0, 40),
       authorName: input.authorName.slice(0, 60) || pair.username,
-      authorAvatar: sanitizeMediaUrl(input.authorAvatar) || DEFAULT_AVATAR,
+      authorAvatar: safeAuthorAvatar,
       title: input.title.slice(0, 160) || 'Admin Uploaded Reel',
-      videoUrl: input.videoUrl.slice(0, 1000),
-      thumbnailUrl: (input.thumbnailUrl || input.videoUrl).slice(0, 1000),
+      videoUrl: safeVideoUrl,
+      thumbnailUrl: safeThumbUrl,
       caption: input.caption.slice(0, 300),
       visibility: input.visibility || 'public',
       mediaType: input.mediaType || 'video',
