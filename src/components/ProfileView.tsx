@@ -306,10 +306,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
+  const showCameraUpload = (isOwnProfile && isSignedIn) || canUploadAvatar;
+
   const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || !showCameraUpload) return;
     setFeedbackError(null);
     setUploadingAvatar(true);
     try {
@@ -327,7 +329,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const handleCoverFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || !showCameraUpload) return;
     setFeedbackError(null);
     setUploadingCover(true);
     try {
@@ -343,7 +345,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const showCameraUpload = isOwnProfile || canUploadAvatar;
   const shownAvatar = draft.avatarUrl || creator.avatarUrl;
   const shownCover = draft.coverUrl || creator.coverUrl || shownAvatar;
   const hasCustomCover = Boolean(shownCover && shownCover !== shownAvatar);

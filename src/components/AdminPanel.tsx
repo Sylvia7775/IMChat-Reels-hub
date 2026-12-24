@@ -329,9 +329,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
       onReelCreated(createdVideo);
 
+      const authHeaders = await getAuthHeaders();
       await fetch(apiUrl('/api/imchat/sync-media'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           uid: targetCreator.uid,
           username: targetCreator.handle,
@@ -577,9 +578,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
       }
 
+      const syncHeaders = await getAuthHeaders();
       await fetch(apiUrl('/api/imchat/sync-media'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: syncHeaders,
         body: JSON.stringify({
           uid: saved.uid,
           username: saved.username,

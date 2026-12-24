@@ -644,19 +644,30 @@ export default function App() {
         if (avatar && uid && !customAvatarsRef.current[uid]) {
           setImchatAvatarByUid((prev) => ({ ...prev, [uid]: avatar }));
         }
-        void fetch(apiUrl('/api/imchat/sync-media'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            uid,
-            username: handle,
-            displayName: name,
-            profileImage: avatar,
-            videos: Array.isArray(msg.videos) ? msg.videos : [],
-          }),
-        })
-          .catch(() => {})
-          .then(() => syncProfileMediaFromImchat(uid, handle, name, avatar));
+        if (user) {
+          void user
+            .getIdToken()
+            .then((idToken) =>
+              fetch(apiUrl('/api/imchat/sync-media'), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({
+                  uid,
+                  username: handle,
+                  displayName: name,
+                  profileImage: avatar,
+                  videos: Array.isArray(msg.videos) ? msg.videos : [],
+                }),
+              })
+            )
+            .catch(() => {})
+            .then(() => syncProfileMediaFromImchat(uid, handle, name, avatar));
+        } else {
+          void syncProfileMediaFromImchat(uid, handle, name, avatar);
+        }
       } else if (msg.type === 'imchat:upload-reel' && typeof msg.videoUrl === 'string') {
         const safeVideo = sanitizeMediaUrl(msg.videoUrl);
         if (!safeVideo) return;
@@ -1440,28 +1451,38 @@ export default function App() {
       return next;
     });
 
-    void fetch(apiUrl('/api/imchat/sync-media'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid: activeUid,
-        username,
-        displayName: authorName,
-        profileImage: authorAvatar,
-        videos: [
-          {
-            id: createdItem.id,
-            title: createdItem.title,
-            caption: createdItem.caption,
-            videoUrl: createdItem.mediaUrl,
-            thumbnailUrl: createdItem.thumbnailUrl,
-            mediaType: createdItem.mediaType === 'photo' ? 'photo' : 'video',
-            durationLabel: createdItem.durationLabel,
-            soundTitle: createdItem.soundTitle,
-          },
-        ],
-      }),
-    }).catch(() => {});
+    if (user) {
+      void user
+        .getIdToken()
+        .then((idToken) =>
+          fetch(apiUrl('/api/imchat/sync-media'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              uid: activeUid,
+              username,
+              displayName: authorName,
+              profileImage: authorAvatar,
+              videos: [
+                {
+                  id: createdItem.id,
+                  title: createdItem.title,
+                  caption: createdItem.caption,
+                  videoUrl: createdItem.mediaUrl,
+                  thumbnailUrl: createdItem.thumbnailUrl,
+                  mediaType: createdItem.mediaType === 'photo' ? 'photo' : 'video',
+                  durationLabel: createdItem.durationLabel,
+                  soundTitle: createdItem.soundTitle,
+                },
+              ],
+            }),
+          })
+        )
+        .catch(() => {});
+    }
 
     if (draft.shareToWeedchat) {
       await fetch(apiUrl('/api/weedchat/share'), {
@@ -1645,8 +1666,13 @@ export default function App() {
   };
 
   const handleUploadAvatar = async (file: File, targetUid: string): Promise<string> => {
+    const currentUid = user?.uid || imchatSession?.user.uid || '';
+    const isEditingSelf = Boolean(currentUid && targetUid === currentUid);
+    if (!isAdmin && !isEditingSelf) {
+      throw new Error('Only an admin can upload or change another content creator profile.');
+    }
     const nextUrl = await uploadProfileAvatarImage(file);
-    const effectiveUid = targetUid || user?.uid || imchatSession?.user.uid || 'guest_profile';
+    const effectiveUid = targetUid || currentUid;
 
     setCustomAvatarsByUid((prev) => {
       const updated = { ...prev, [effectiveUid]: nextUrl };
@@ -1699,19 +1725,27 @@ export default function App() {
       }
     }
 
-    if (effectiveUid !== 'guest_profile') {
+    if (user && effectiveUid !== 'guest_profile') {
       const targetCreator = allCreators.find((c) => c.uid === effectiveUid);
-      void fetch(apiUrl('/api/imchat/sync-media'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uid: effectiveUid,
-          username: targetCreator?.handle || myProfile?.handle || '',
-          displayName: targetCreator?.displayName || myProfile?.displayName || 'Creator',
-          profileImage: nextUrl,
-          videos: [],
-        }),
-      }).catch(() => {});
+      void user
+        .getIdToken()
+        .then((idToken) =>
+          fetch(apiUrl('/api/imchat/sync-media'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              uid: effectiveUid,
+              username: targetCreator?.handle || myProfile?.handle || '',
+              displayName: targetCreator?.displayName || myProfile?.displayName || 'Creator',
+              profileImage: nextUrl,
+              videos: [],
+            }),
+          })
+        )
+        .catch(() => {});
     }
 
     showToast('Profile image updated');
@@ -1719,8 +1753,13 @@ export default function App() {
   };
 
   const handleUploadCover = async (file: File, targetUid: string): Promise<string> => {
+    const currentUid = user?.uid || imchatSession?.user.uid || '';
+    const isEditingSelf = Boolean(currentUid && targetUid === currentUid);
+    if (!isAdmin && !isEditingSelf) {
+      throw new Error('Only an admin can upload or change another content creator profile.');
+    }
     const nextUrl = await uploadProfileAvatarImage(file);
-    const effectiveUid = targetUid || user?.uid || imchatSession?.user.uid || 'local_user';
+    const effectiveUid = targetUid || currentUid;
 
     setCustomCoversByUid((prev) => {
       const updated = { ...prev, [effectiveUid]: nextUrl };
@@ -1934,17 +1973,27 @@ export default function App() {
       });
     }
 
-    void fetch(apiUrl('/api/imchat/sync-media'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid: activeUid,
-        username: finalHandle,
-        displayName: finalName,
-        profileImage: cleanAvatar,
-        videos: [],
-      }),
-    }).catch(() => {});
+    if (user) {
+      void user
+        .getIdToken()
+        .then((idToken) =>
+          fetch(apiUrl('/api/imchat/sync-media'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              uid: activeUid,
+              username: finalHandle,
+              displayName: finalName,
+              profileImage: cleanAvatar,
+              videos: [],
+            }),
+          })
+        )
+        .catch(() => {});
+    }
 
     showToast('Profile saved');
   };
@@ -2810,7 +2859,7 @@ export default function App() {
             creator={activeProfileCreator}
             isOwnProfile={isViewingOwnProfile}
             isSignedIn={isAuthenticated}
-            canUploadAvatar={true}
+            canUploadAvatar={isAdmin}
             isFollowing={followedIds.has(activeProfileCreator.uid)}
             theme={theme}
             onToggleTheme={toggleTheme}

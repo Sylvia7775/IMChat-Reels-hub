@@ -1344,8 +1344,14 @@ async function startServer() {
     });
   });
 
-  // Sync/push user avatar & videos from imchat (www.imchat.im or connected AI Studio app)
-  app.post('/api/imchat/sync-media', (req, res) => {
+  // Sync/push user avatar & videos from imchat (owner or verified admin only)
+  app.post('/api/imchat/sync-media', async (req, res) => {
+    const verified = await verifyFirebaseIdTokenFromHeader(req.headers.authorization);
+    if (!verified) {
+      res.status(401).json({ error: 'Sign in required to sync profile media.' });
+      return;
+    }
+
     const body = (req.body || {}) as Record<string, unknown>;
     const uid = typeof body.uid === 'string' ? body.uid.trim().slice(0, 128) : '';
     const username = typeof body.username === 'string' ? body.username.trim().slice(0, 40) : '';
@@ -1357,6 +1363,14 @@ async function startServer() {
 
     if (!uid && !username) {
       res.status(400).json({ error: 'Provide uid or username to sync media.' });
+      return;
+    }
+
+    const isVerifiedAdmin = verified.emailVerified && verified.email === ADMIN_EMAIL;
+    if (!isVerifiedAdmin && uid !== verified.uid) {
+      res.status(403).json({
+        error: 'Only admins can upload or update another content creator profile.',
+      });
       return;
     }
 
