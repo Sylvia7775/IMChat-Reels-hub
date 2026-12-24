@@ -82,6 +82,7 @@ import {
 } from './lib/imchat';
 import { executeRecaptcha } from './lib/recaptcha';
 import {
+  clearCachedUserProfile,
   getAuthenticatedUser,
   isAdminUser,
   normalizeUsernamePair,
@@ -1708,6 +1709,11 @@ export default function App() {
         v.authorId === effectiveUid ? { ...v, authorAvatar: nextUrl } : v
       )
     );
+    setImchatSession((prev) =>
+      prev && prev.user.uid === effectiveUid
+        ? { ...prev, user: { ...prev.user, profileImage: nextUrl } }
+        : prev
+    );
 
     if (
       user &&
@@ -1720,8 +1726,11 @@ export default function App() {
           profileImage: nextUrl,
           updatedAt: serverTimestamp(),
         });
+        clearCachedUserProfile(user.uid);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        if (!isFirestoreQuotaError(err)) {
+          console.warn('Avatar Firestore update deferred:', err);
+        }
       }
     }
 
