@@ -7,8 +7,9 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import { apiUrl, parseJsonResponse } from './api';
-import { OperationType, auth, db, handleFirestoreError } from './firebase';
+import { OperationType, auth, db, handleFirestoreError, storage } from './firebase';
 import { sanitizeMediaUrl } from './imchat';
 import { uploadToImageKit } from './reelStorage';
 
@@ -122,12 +123,17 @@ async function compressImageToDataUrl(file: File, maxDim = 420, quality = 0.82):
  * through /api/uploads (with automatic server malware screening), falling back
  * to a compact compressed local JPEG data URL on static hosts without /api/uploads.
  */
-export async function uploadProfileAvatarImage(file: File): Promise<string> {
-  const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+export async function uploadProfileAvatarImage(
+  file: File,
+  options?: { uid?: string | null; onProgress?: (percent: number) => void }
+): Promise<string> {
+  const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
   const mimeType = allowedTypes.has(file.type) ? file.type : 'image/jpeg';
   if (file.size === 0 || file.size > 10 * 1024 * 1024) {
     throw new Error('Profile image must be between 1 byte and 10 MB.');
   }
+
+  options?.onProgress?.(10);
 
   // 1. Default provider: ImageKit.io cloud image storage
   try {
@@ -135,13 +141,47 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
       file,
       `avatar_${file.name}`,
       mimeType,
-      'avatars'
+      options?.uid ? `avatars/${options.uid}` : 'avatars'
     );
     if (ikUploaded.url) {
+      options?.onProgress?.(100);
       return ikUploaded.url;
     }
   } catch {
     // Fall back seamlessly if ImageKit.io is not configured yet
+  }
+
+  // 2. Reliable cloud fallback: Firebase Storage (works directly on Vercel / static hosting)
+  const targetUid = (options?.uid || auth.currentUser?.uid || '').trim();
+  if (targetUid) {
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60) || 'avatar.jpg';
+      const imageRef = ref(storage, `avatars/${targetUid}/${Date.now()}_${safeName}`);
+      const url = await new Promise<string>((resolve, reject) => {
+        const task = uploadBytesResumable(imageRef, file, { contentType: mimeType });
+        task.on(
+          'state_changed',
+          (snapshot) => {
+            if (snapshot.totalBytes > 0) {
+              const pct = Math.min(95, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+              options?.onProgress?.(Math.max(15, pct));
+            }
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              resolve(await getDownloadURL(task.snapshot.ref));
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+      });
+      options?.onProgress?.(100);
+      return url;
+    } catch {
+      // Fallback cleanly to local Express /api/uploads or compressed local data URL
+    }
   }
 
   const base64 = await new Promise<string>((resolve, reject) => {
@@ -151,8 +191,9 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  // 2. Fallback: local Express /api/uploads
+  // 3. Fallback: local Express /api/uploads
   try {
+    options?.onProgress?.(60);
     const res = await fetch(apiUrl('/api/uploads'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -167,13 +208,16 @@ export async function uploadProfileAvatarImage(file: File): Promise<string> {
       'Image upload API is not available on this host.'
     );
     if (res.ok && data.url) {
+      options?.onProgress?.(100);
       return data.url.startsWith('/api/') ? apiUrl(data.url) : data.url;
     }
   } catch {
     // Fallback cleanly to compressed local image on static hosts
   }
 
-  return compressImageToDataUrl(file);
+  const localUrl = await compressImageToDataUrl(file);
+  options?.onProgress?.(100);
+  return localUrl;
 }
 
 /**

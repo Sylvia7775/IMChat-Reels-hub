@@ -1,4 +1,4 @@
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { getDownloadURL, ref, uploadBytes, uploadBytesResumable } from 'firebase/storage';
 import { apiUrl, parseJsonResponse } from './api';
 import { storage } from './firebase';
 
@@ -144,6 +144,7 @@ export async function uploadReelAssets(params: {
   reelId: string;
   mediaBlob: Blob;
   mimeType: string;
+  onProgress?: (percent: number) => void;
 }): Promise<{
   videoUrl: string;
   thumbnailUrl: string;
@@ -154,12 +155,16 @@ export async function uploadReelAssets(params: {
   const isVideo = params.mimeType.startsWith('video/');
   const mediaType: 'video' | 'photo' = isVideo ? 'video' : 'photo';
 
+  params.onProgress?.(8);
+
   let thumbBlob: Blob | null = null;
   if (isVideo) {
     thumbBlob = await generateThumbnailBlobFromVideo(params.mediaBlob);
   } else {
     thumbBlob = params.mediaBlob;
   }
+
+  params.onProgress?.(18);
 
   // 1. Default provider: ImageKit.io cloud video & image storage
   try {
@@ -184,26 +189,45 @@ export async function uploadReelAssets(params: {
       }
     }
 
-    return {
-      videoUrl: uploaded.url,
-      thumbnailUrl: thumbnailUrl || (isVideo ? '' : uploaded.url),
-      mediaType,
-      provider: 'imagekit',
-      usedFirebaseStorage: false,
-    };
-  } catch {
-    // Fall back seamlessly if ImageKit.io keys are not configured yet
-  }
+      params.onProgress?.(100);
+      return {
+        videoUrl: uploaded.url,
+        thumbnailUrl: thumbnailUrl || (isVideo ? '' : uploaded.url),
+        mediaType,
+        provider: 'imagekit',
+        usedFirebaseStorage: false,
+      };
+    } catch {
+      // Fall back seamlessly if ImageKit.io keys are not configured yet
+    }
 
-  // 2. Secondary fallback: Firebase Storage
+  // 2. Secondary fallback: Firebase Storage with real upload progress
   if (params.uid) {
     try {
       const mediaPath = `reels/${params.uid}/${params.reelId}/${isVideo ? 'video.mp4' : 'thumbnail.jpg'}`;
       const mediaRef = ref(storage, mediaPath);
-      await uploadBytes(mediaRef, params.mediaBlob, {
-        contentType: params.mimeType,
+      const videoUrl = await new Promise<string>((resolve, reject) => {
+        const task = uploadBytesResumable(mediaRef, params.mediaBlob, {
+          contentType: params.mimeType,
+        });
+        task.on(
+          'state_changed',
+          (snapshot) => {
+            if (snapshot.totalBytes > 0) {
+              const pct = Math.min(88, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+              params.onProgress?.(Math.max(20, pct));
+            }
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              resolve(await getDownloadURL(task.snapshot.ref));
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
       });
-      const videoUrl = await getDownloadURL(mediaRef);
 
       let thumbnailUrl = videoUrl;
       if (isVideo && thumbBlob) {
@@ -214,6 +238,8 @@ export async function uploadReelAssets(params: {
       } else if (!isVideo) {
         thumbnailUrl = videoUrl;
       }
+
+      params.onProgress?.(100);
 
       return {
         videoUrl,

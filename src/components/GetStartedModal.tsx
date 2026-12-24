@@ -120,6 +120,9 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
   const [signupPassword, setSignupPassword] = useState('');
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [signupAvatar, setSignupAvatar] = useState('');
+  const [signupAccountType, setSignupAccountType] = useState<'Personal User' | 'Content Creator'>(
+    'Personal User'
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -320,8 +323,11 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
           usernameLower: chosenPair.usernameLower,
           displayName,
           profileImage: cleanAvatar.slice(0, 1000),
-          bio: 'Sharing short clips and live moments on imchat.',
-          category: 'Creator',
+          bio:
+            signupAccountType === 'Content Creator'
+              ? 'Content Creator sharing short clips and live moments on imchat.'
+              : 'Member of the imchat community.',
+          category: signupAccountType,
           isPublic: true,
           followersCount: 0,
           followingCount: 0,
@@ -348,8 +354,11 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
         username: chosenPair.username,
         displayName,
         profileImage: cleanAvatar,
-        bio: 'Sharing short clips and live moments on imchat.',
-        category: 'Creator',
+        bio:
+          signupAccountType === 'Content Creator'
+            ? 'Content Creator sharing short clips and live moments on imchat.'
+            : 'Member of the imchat community.',
+        category: signupAccountType,
         signupSource: 'imchat_reels',
       };
 
@@ -704,6 +713,28 @@ export const GetStartedModal: React.FC<GetStartedModalProps> = ({
                 placeholder="Avatar image URL (optional)"
                 className="w-full px-3.5 py-3 rounded-2xl bg-[#0D0D12] border border-white/12 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#9B1FE8]"
               />
+
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-medium text-white/55 px-1">
+                  Account type
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#0D0D12] border border-white/12">
+                  {(['Personal User', 'Content Creator'] as const).map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => setSignupAccountType(type)}
+                      className={`py-2 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                        signupAccountType === type
+                          ? 'bg-[#9B1FE8] text-white'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {type}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <button
                 type="submit"

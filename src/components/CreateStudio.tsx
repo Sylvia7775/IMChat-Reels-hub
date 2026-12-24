@@ -109,6 +109,10 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
   const [importingUrl, setImportingUrl] = useState(false);
   const [shareToWeedchat, setShareToWeedchat] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [lastFailedUpload, setLastFailedUpload] = useState<{ blob: Blob; mimeType: string } | null>(
+    null
+  );
   const [publishing, setPublishing] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -175,6 +179,8 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
 
   const uploadBlobToStorage = async (blob: Blob, mimeType: string) => {
     setUploading(true);
+    setUploadProgress(5);
+    setLastFailedUpload(null);
     setStatusError(null);
     try {
       const result = await uploadReelAssets({
@@ -182,11 +188,14 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
         reelId: draftReelId,
         mediaBlob: blob,
         mimeType,
+        onProgress: (pct) => setUploadProgress(pct),
       });
       setPreviewUrl(result.videoUrl);
       setThumbnailUrl(result.thumbnailUrl || result.videoUrl);
       setPreviewType(result.mediaType);
+      setUploadProgress(100);
     } catch (err) {
+      setLastFailedUpload({ blob, mimeType });
       setStatusError(formatFriendlyError(err, 'Upload failed.'));
     } finally {
       setUploading(false);
@@ -914,10 +923,36 @@ export const CreateStudio: React.FC<CreateStudioProps> = ({
           </div>
         </button>
 
+        {uploading && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-white/70 tabular-nums">
+              <span>Uploading media...</span>
+              <span>{uploadProgress}%</span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#9B1FE8] transition-all duration-200"
+                style={{ width: `${Math.max(4, Math.min(100, uploadProgress))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {statusError && (
-          <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2.5 break-words overflow-hidden leading-relaxed">
-            {formatFriendlyError(statusError, 'Unable to complete this action.')}
-          </p>
+          <div className="flex items-center justify-between gap-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-xl px-3.5 py-2.5">
+            <p className="break-words overflow-hidden leading-relaxed">
+              {formatFriendlyError(statusError, 'Unable to complete this action.')}
+            </p>
+            {lastFailedUpload && !uploading && (
+              <button
+                type="button"
+                onClick={() => void uploadBlobToStorage(lastFailedUpload.blob, lastFailedUpload.mimeType)}
+                className="px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+              >
+                Retry
+              </button>
+            )}
+          </div>
         )}
 
         <div className="flex items-center gap-3 pt-1">

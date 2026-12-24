@@ -133,7 +133,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   creator,
   isOwnProfile,
   isSignedIn,
-  canUploadAvatar = true,
+  canUploadAvatar = false,
   isFollowing,
   theme = 'dark',
   onToggleTheme,

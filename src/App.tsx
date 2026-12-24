@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -255,6 +256,31 @@ function loadLocalCustomCovers(): Record<string, string> {
   }
 }
 
+const LOCAL_CREATORS_KEY = 'imchat_public_creators_v1';
+
+function loadLocalPublicCreators(): CreatorItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CREATORS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CreatorItem =>
+        Boolean(item && typeof item === 'object' && typeof (item as CreatorItem).uid === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalPublicCreators(items: CreatorItem[]): void {
+  try {
+    localStorage.setItem(LOCAL_CREATORS_KEY, JSON.stringify(items.slice(0, 100)));
+  } catch {
+    // Ignore localStorage quota failures cleanly
+  }
+}
+
 function loadLocalWeedchatConfig(): WeedchatConfig {
   try {
     const raw = localStorage.getItem('velvetreel_weedchat_config');
@@ -305,7 +331,7 @@ export default function App() {
   const [customCoversByUid, setCustomCoversByUid] =
     useState<Record<string, string>>(loadLocalCustomCovers);
   const customCoversRef = useRef<Record<string, string>>(customCoversByUid);
-  const [userCreators, setUserCreators] = useState<CreatorItem[]>([]);
+  const [userCreators, setUserCreators] = useState<CreatorItem[]>(loadLocalPublicCreators);
   const [myProfile, setMyProfile] = useState<CreatorItem | null>(null);
   const [followedIds, setFollowedIds] = useState<Set<string>>(
     () =>
@@ -707,25 +733,30 @@ export default function App() {
   }, [imchatSession?.user.uid, showToast, syncProfileMediaFromImchat, user?.uid]);
 
   const hydratedUidRef = useRef<string | null>(null);
-  const publicCatalogLoadedRef = useRef<boolean>(false);
   const loadedCommentReelsRef = useRef<Set<string>>(new Set());
   const quotaHitRef = useRef<boolean>(false);
 
-  // Load public non-PII creator directory & public reels for unauthenticated visitors/investors
+  // Real-time public creator directory & public reels (visible logged-out and logged-in, cached across reloads)
   useEffect(() => {
-    if (!authReady || user || publicCatalogLoadedRef.current || quotaHitRef.current) {
+    if (!authReady || quotaHitRef.current) {
       return;
     }
-    publicCatalogLoadedRef.current = true;
 
-    const loadPublicCatalog = async () => {
-      try {
-        const [creatorSnaps, reelSnaps] = await Promise.all([
-          getDocs(query(collection(db, 'users'), where('isPublic', '==', true), limit(30))),
-          getDocs(query(collection(db, 'reels'), where('visibility', '==', 'public'), limit(30))),
-        ]);
+    const creatorsQuery = query(
+      collection(db, 'users'),
+      where('isPublic', '==', true),
+      limit(50)
+    );
+    const reelsQuery = query(
+      collection(db, 'reels'),
+      where('visibility', '==', 'public'),
+      limit(50)
+    );
 
-        const loadedCreators: CreatorItem[] = creatorSnaps.docs.map((d) => {
+    const unsubCreators = onSnapshot(
+      creatorsQuery,
+      (snap) => {
+        const loadedCreators: CreatorItem[] = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
           const av =
             sanitizeMediaUrl((data.profileImage || data.avatarUrl) as string | undefined) ||
@@ -734,7 +765,7 @@ export default function App() {
             uid: String(data.uid || d.id),
             handle: String(data.username || '@creator'),
             displayName: String(data.displayName || 'Creator'),
-            category: String(data.category || 'Creator'),
+            category: String(data.category || 'Personal User'),
             bio: String(data.bio || ''),
             avatarUrl: av,
             coverUrl: av,
@@ -744,11 +775,28 @@ export default function App() {
           };
         });
         if (loadedCreators.length > 0) {
-          setUserCreators(loadedCreators);
+          setUserCreators((prev) => {
+            const map = new Map<string, CreatorItem>();
+            prev.forEach((c) => map.set(c.uid, c));
+            loadedCreators.forEach((c) => map.set(c.uid, c));
+            const merged = Array.from(map.values());
+            saveLocalPublicCreators(merged);
+            return merged;
+          });
         }
+      },
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          quotaHitRef.current = true;
+        }
+      }
+    );
 
+    const unsubReels = onSnapshot(
+      reelsQuery,
+      (snap) => {
         const reelMap = new Map<string, { item: VideoItem; createdAtMs: number }>();
-        reelSnaps.docs.forEach((d) => {
+        snap.docs.forEach((d) => {
           const data = d.data() as Record<string, unknown>;
           const vis = (data.visibility as 'public' | 'followers' | 'private') || 'public';
           const ts = data.createdAt as { toMillis?: () => number } | undefined;
@@ -788,22 +836,30 @@ export default function App() {
           const sortedVideos = Array.from(reelMap.values())
             .sort((a, b) => b.createdAtMs - a.createdAtMs)
             .map((entry) => entry.item);
-          const localSaved = loadLocalFallbackReels().filter(
-            (localItem) => !reelMap.has(localItem.id)
-          );
-          setUserVideos([...localSaved, ...sortedVideos]);
+          setUserVideos((prev) => {
+            const mergedMap = new Map<string, VideoItem>();
+            sortedVideos.forEach((v) => mergedMap.set(v.id, v));
+            prev.forEach((v) => {
+              if (!mergedMap.has(v.id)) mergedMap.set(v.id, v);
+            });
+            const merged = Array.from(mergedMap.values());
+            saveLocalFallbackReels(merged);
+            return merged;
+          });
         }
-      } catch (err) {
+      },
+      (err) => {
         if (isFirestoreQuotaError(err)) {
           quotaHitRef.current = true;
-          return;
         }
-        publicCatalogLoadedRef.current = false;
       }
-    };
+    );
 
-    void loadPublicCatalog();
-  }, [authReady, user]);
+    return () => {
+      unsubCreators();
+      unsubReels();
+    };
+  }, [authReady]);
 
   // Load Firestore data when authReady && user is authenticated (once per UID per session)
   useEffect(() => {
@@ -1667,16 +1723,31 @@ export default function App() {
   };
 
   const handleUploadAvatar = async (file: File, targetUid: string): Promise<string> => {
-    const currentUid = user?.uid || imchatSession?.user.uid || '';
-    const isEditingSelf = Boolean(currentUid && targetUid === currentUid);
+    const ownedUids = new Set(
+      [user?.uid, imchatSession?.user.uid, myProfile?.uid].filter((v): v is string => Boolean(v))
+    );
+    const currentUid = user?.uid || imchatSession?.user.uid || myProfile?.uid || '';
+    const isOnOwnProfile =
+      !viewedCreatorId || ownedUids.has(viewedCreatorId);
+    const isEditingSelf =
+      ownedUids.size > 0 &&
+      (!targetUid ||
+        ownedUids.has(targetUid) ||
+        (isOnOwnProfile && (targetUid === 'local_user' || targetUid === 'guest_profile')));
     if (!isAdmin && !isEditingSelf) {
       throw new Error('Only an admin can upload or change another content creator profile.');
     }
-    const nextUrl = await uploadProfileAvatarImage(file);
-    const effectiveUid = targetUid || currentUid;
+    const effectiveUid = isEditingSelf
+      ? (targetUid && ownedUids.has(targetUid) ? targetUid : currentUid)
+      : targetUid || currentUid;
+    const nextUrl = await uploadProfileAvatarImage(file, { uid: effectiveUid });
 
     setCustomAvatarsByUid((prev) => {
-      const updated = { ...prev, [effectiveUid]: nextUrl };
+      const updated = {
+        ...prev,
+        [effectiveUid]: nextUrl,
+        ...(isEditingSelf ? { local_user: nextUrl, guest_profile: nextUrl } : {}),
+      };
       customAvatarsRef.current = updated;
       try {
         localStorage.setItem('imchat_custom_avatars_v1', JSON.stringify(updated));
@@ -1689,12 +1760,12 @@ export default function App() {
     setImchatAvatarByUid((prev) => ({ ...prev, [effectiveUid]: nextUrl }));
     const existingCustomCover = customCoversRef.current[effectiveUid];
     setMyProfile((prev) =>
-      prev && prev.uid === effectiveUid
+      prev && (prev.uid === effectiveUid || isEditingSelf)
         ? { ...prev, avatarUrl: nextUrl, coverUrl: existingCustomCover || prev.coverUrl || nextUrl }
         : prev
     );
-    setUserCreators((prev) =>
-      prev.map((c) =>
+    setUserCreators((prev) => {
+      const next = prev.map((c) =>
         c.uid === effectiveUid
           ? {
               ...c,
@@ -1702,15 +1773,19 @@ export default function App() {
               coverUrl: customCoversRef.current[effectiveUid] || c.coverUrl || nextUrl,
             }
           : c
-      )
-    );
-    setUserVideos((prev) =>
-      prev.map((v) =>
+      );
+      saveLocalPublicCreators(next);
+      return next;
+    });
+    setUserVideos((prev) => {
+      const next = prev.map((v) =>
         v.authorId === effectiveUid ? { ...v, authorAvatar: nextUrl } : v
-      )
-    );
+      );
+      saveLocalFallbackReels(next);
+      return next;
+    });
     setImchatSession((prev) =>
-      prev && prev.user.uid === effectiveUid
+      prev && (prev.user.uid === effectiveUid || isEditingSelf)
         ? { ...prev, user: { ...prev.user, profileImage: nextUrl } }
         : prev
     );
@@ -1734,7 +1809,7 @@ export default function App() {
       }
     }
 
-    if (user && effectiveUid !== 'guest_profile') {
+    if (user && effectiveUid !== 'guest_profile' && effectiveUid !== 'local_user') {
       const targetCreator = allCreators.find((c) => c.uid === effectiveUid);
       void user
         .getIdToken()
@@ -1762,20 +1837,31 @@ export default function App() {
   };
 
   const handleUploadCover = async (file: File, targetUid: string): Promise<string> => {
-    const currentUid = user?.uid || imchatSession?.user.uid || '';
-    const isEditingSelf = Boolean(currentUid && targetUid === currentUid);
+    const ownedUids = new Set(
+      [user?.uid, imchatSession?.user.uid, myProfile?.uid].filter((v): v is string => Boolean(v))
+    );
+    const currentUid = user?.uid || imchatSession?.user.uid || myProfile?.uid || '';
+    const isOnOwnProfile =
+      !viewedCreatorId || ownedUids.has(viewedCreatorId);
+    const isEditingSelf =
+      ownedUids.size > 0 &&
+      (!targetUid ||
+        ownedUids.has(targetUid) ||
+        (isOnOwnProfile && (targetUid === 'local_user' || targetUid === 'guest_profile')));
     if (!isAdmin && !isEditingSelf) {
       throw new Error('Only an admin can upload or change another content creator profile.');
     }
-    const nextUrl = await uploadProfileAvatarImage(file);
-    const effectiveUid = targetUid || currentUid;
+    const effectiveUid = isEditingSelf
+      ? (targetUid && ownedUids.has(targetUid) ? targetUid : currentUid)
+      : targetUid || currentUid;
+    const nextUrl = await uploadProfileAvatarImage(file, { uid: effectiveUid });
 
     setCustomCoversByUid((prev) => {
-      const updated = { ...prev, [effectiveUid]: nextUrl };
-      if (!user && !imchatSession) {
-        updated.local_user = nextUrl;
-        updated.guest_profile = nextUrl;
-      }
+      const updated = {
+        ...prev,
+        [effectiveUid]: nextUrl,
+        ...(isEditingSelf ? { local_user: nextUrl, guest_profile: nextUrl } : {}),
+      };
       customCoversRef.current = updated;
       try {
         localStorage.setItem('imchat_custom_covers_v1', JSON.stringify(updated));
@@ -1786,11 +1872,15 @@ export default function App() {
     });
 
     setMyProfile((prev) =>
-      prev && prev.uid === effectiveUid ? { ...prev, coverUrl: nextUrl } : prev
+      prev && (prev.uid === effectiveUid || isEditingSelf)
+        ? { ...prev, coverUrl: nextUrl }
+        : prev
     );
-    setUserCreators((prev) =>
-      prev.map((c) => (c.uid === effectiveUid ? { ...c, coverUrl: nextUrl } : c))
-    );
+    setUserCreators((prev) => {
+      const next = prev.map((c) => (c.uid === effectiveUid ? { ...c, coverUrl: nextUrl } : c));
+      saveLocalPublicCreators(next);
+      return next;
+    });
 
     showToast('Profile cover updated');
     return nextUrl;
@@ -2056,29 +2146,35 @@ export default function App() {
         ...(cov ? { coverUrl: cov } : av ? { coverUrl: av } : {}),
       };
     }
+    const resolvedUid = authenticatedUid || 'local_user';
     const localAvatar =
+      (authenticatedUid ? customAvatarsByUid[authenticatedUid] : '') ||
       customAvatarsByUid['local_user'] ||
       customAvatarsByUid['guest_profile'] ||
+      (authenticatedUid ? imchatAvatarByUid[authenticatedUid] : '') ||
       imchatAvatarByUid['local_user'] ||
       imchatAvatarByUid['guest_profile'] ||
       '/src/assets/images/creator_jenny_festival_1797511360912.jpg';
     const localCover =
+      (authenticatedUid ? customCoversByUid[authenticatedUid] : '') ||
       customCoversByUid['local_user'] ||
       customCoversByUid['guest_profile'] ||
       localAvatar;
-    const resolvedName = localUserMeta.displayName || guestName || 'User';
+    const resolvedName =
+      localUserMeta.displayName || user?.displayName || imchatSession?.user.displayName || guestName || 'User';
     const resolvedHandle =
       localUserMeta.handle ||
+      imchatSession?.user.username ||
       (resolvedName !== 'User'
         ? normalizeUsernamePair(resolvedName, 'user').username
         : '@user');
     return {
-      uid: 'local_user',
+      uid: resolvedUid,
       handle: resolvedHandle,
       displayName: resolvedName,
-      category: 'User',
-      bio: localUserMeta.bio || guestBio || '',
-      email: localUserMeta.email || '',
+      category: imchatSession?.user.category || 'Personal User',
+      bio: localUserMeta.bio || imchatSession?.user.bio || guestBio || '',
+      email: localUserMeta.email || user?.email || imchatSession?.user.email || '',
       location: localUserMeta.location || '',
       zipCode: localUserMeta.zipCode || '',
       avatarUrl: localAvatar,
@@ -2089,6 +2185,7 @@ export default function App() {
     };
   }, [
     viewedCreatorId,
+    authenticatedUid,
     allCreators,
     myProfile,
     customAvatarsByUid,
@@ -2096,7 +2193,12 @@ export default function App() {
     imchatAvatarByUid,
     localUserMeta,
     user?.email,
+    user?.displayName,
     imchatSession?.user.email,
+    imchatSession?.user.displayName,
+    imchatSession?.user.username,
+    imchatSession?.user.category,
+    imchatSession?.user.bio,
     guestName,
     guestBio,
     followedIds.size,
@@ -2104,7 +2206,10 @@ export default function App() {
   ]);
 
   const isViewingOwnProfile =
-    !viewedCreatorId || (Boolean(authenticatedUid) && viewedCreatorId === authenticatedUid);
+    !viewedCreatorId ||
+    (Boolean(user?.uid) && viewedCreatorId === user?.uid) ||
+    (Boolean(imchatSession?.user.uid) && viewedCreatorId === imchatSession?.user.uid) ||
+    (Boolean(myProfile?.uid) && viewedCreatorId === myProfile?.uid);
 
   // When switching to a different creator profile, fetch their latest imchat avatar & media videos
   useEffect(() => {
