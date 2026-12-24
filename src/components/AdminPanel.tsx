@@ -17,7 +17,7 @@ import {
   UserPlus,
   Video,
 } from 'lucide-react';
-import { CreatorItem, VideoItem } from '../data/showcase';
+import { CreatorItem, SHOWCASE_CREATORS, VideoItem } from '../data/showcase';
 import { apiUrl, parseJsonResponse } from '../lib/api';
 import {
   clearBackgroundAppState,
@@ -610,6 +610,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSyncShowcaseCreators = async () => {
+    setSavingProfile(true);
+    setProfileStatusMsg(null);
+    let synced = 0;
+    try {
+      for (const c of SHOWCASE_CREATORS) {
+        const saved = await adminUpsertUserProfile({
+          uid: c.uid,
+          username: c.handle,
+          displayName: c.displayName,
+          profileImage: c.avatarUrl,
+          bio: c.bio,
+          category: c.category,
+        });
+        onProfileUploaded({
+          uid: saved.uid,
+          handle: saved.username,
+          displayName: saved.displayName,
+          category: saved.category,
+          bio: saved.bio,
+          avatarUrl: saved.profileImage,
+          coverUrl: saved.profileImage,
+          followersCount: saved.followersCount,
+          followingCount: saved.followingCount,
+          likesCount: saved.likesCount,
+        });
+        synced += 1;
+      }
+      setProfileStatusMsg(`Registered ${synced} creators as live public profiles.`);
+      onToast(`Registered ${synced} live creator profiles`);
+    } catch (err) {
+      setProfileStatusMsg(
+        err instanceof Error ? err.message : 'Could not register all creators.'
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const handleRunMalwareScan = async () => {
     setScanning(true);
     try {
@@ -1146,9 +1185,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </form>
 
           <div className="lg:col-span-5 bg-slate-50 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 rounded-3xl p-5 space-y-3">
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Active Creators ({creators.length})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Active Creators ({creators.length})
+              </h3>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={handleSyncShowcaseCreators}
+                className="px-3 py-1.5 rounded-full bg-[#9B1FE8]/15 hover:bg-[#9B1FE8]/25 text-[#7C3AED] dark:text-[#E9A8FF] text-[11px] font-semibold whitespace-nowrap disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {savingProfile ? 'Publishing...' : 'Publish All'}
+              </button>
+            </div>
             <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-200 dark:divide-white/8 no-scrollbar">
               {creators.map((c) => (
                 <button

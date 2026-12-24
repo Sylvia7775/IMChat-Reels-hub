@@ -74,6 +74,7 @@ import {
   handleFirestoreError,
   isFirestoreQuotaError,
 } from './lib/firebase';
+import { parseExternalMediaUrl } from './lib/externalMedia';
 import {
   DEFAULT_IMCHAT_URL,
   isTrustedImchatOrigin,
@@ -694,15 +695,108 @@ export default function App() {
   }, [imchatSession?.user.uid, showToast, syncProfileMediaFromImchat, user?.uid]);
 
   const hydratedUidRef = useRef<string | null>(null);
+  const publicCatalogLoadedRef = useRef<boolean>(false);
   const loadedCommentReelsRef = useRef<Set<string>>(new Set());
   const quotaHitRef = useRef<boolean>(false);
 
-  // Load Firestore data ONLY when authReady && user is authenticated (once per UID per session)
+  // Load public non-PII creator directory & public reels for unauthenticated visitors/investors
+  useEffect(() => {
+    if (!authReady || user || publicCatalogLoadedRef.current || quotaHitRef.current) {
+      return;
+    }
+    publicCatalogLoadedRef.current = true;
+
+    const loadPublicCatalog = async () => {
+      try {
+        const [creatorSnaps, reelSnaps] = await Promise.all([
+          getDocs(query(collection(db, 'users'), where('isPublic', '==', true), limit(30))),
+          getDocs(query(collection(db, 'reels'), where('visibility', '==', 'public'), limit(30))),
+        ]);
+
+        const loadedCreators: CreatorItem[] = creatorSnaps.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const av =
+            sanitizeMediaUrl((data.profileImage || data.avatarUrl) as string | undefined) ||
+            '/src/assets/images/creator_milan_street_1797511360093.jpg';
+          return {
+            uid: String(data.uid || d.id),
+            handle: String(data.username || '@creator'),
+            displayName: String(data.displayName || 'Creator'),
+            category: String(data.category || 'Creator'),
+            bio: String(data.bio || ''),
+            avatarUrl: av,
+            coverUrl: av,
+            followersCount: Number(data.followersCount || 0),
+            followingCount: Number(data.followingCount || 0),
+            likesCount: Number(data.likesCount || 0),
+          };
+        });
+        if (loadedCreators.length > 0) {
+          setUserCreators(loadedCreators);
+        }
+
+        const reelMap = new Map<string, { item: VideoItem; createdAtMs: number }>();
+        reelSnaps.docs.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const vis = (data.visibility as 'public' | 'followers' | 'private') || 'public';
+          const ts = data.createdAt as { toMillis?: () => number } | undefined;
+          const createdAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : 0;
+          const videoUrl = String(data.videoUrl || '');
+          reelMap.set(d.id, {
+            item: {
+              id: d.id,
+              authorId: String(data.userId || ''),
+              authorHandle: String(data.username || '@creator'),
+              authorName: String(data.authorName || 'Creator'),
+              authorAvatar: String(
+                data.authorAvatar || '/src/assets/images/creator_jenny_festival_1797511360912.jpg'
+              ),
+              title: String(data.title || 'Untitled Reel'),
+              caption: String(data.caption || ''),
+              mediaUrl: videoUrl,
+              thumbnailUrl: String(data.thumbnailUrl || videoUrl),
+              visibility: vis,
+              mediaType: (data.mediaType as 'video' | 'photo' | 'text') || 'photo',
+              postMode: (data.postMode as 'post' | 'story' | 'template') || 'post',
+              soundTitle: String(data.soundTitle || 'Original Sound'),
+              durationLabel: String(data.durationLabel || '0:15'),
+              effectName: String(data.effectName || 'Natural'),
+              isPublic: vis === 'public',
+              likesCount: Number(data.likesCount || 0),
+              commentsCount: Number(data.commentsCount || 0),
+              sharesCount: Number(data.sharesCount || 0),
+              category: 'Community',
+              isShowcase: false,
+            },
+            createdAtMs,
+          });
+        });
+
+        if (reelMap.size > 0) {
+          const sortedVideos = Array.from(reelMap.values())
+            .sort((a, b) => b.createdAtMs - a.createdAtMs)
+            .map((entry) => entry.item);
+          const localSaved = loadLocalFallbackReels().filter(
+            (localItem) => !reelMap.has(localItem.id)
+          );
+          setUserVideos([...localSaved, ...sortedVideos]);
+        }
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          quotaHitRef.current = true;
+          return;
+        }
+        publicCatalogLoadedRef.current = false;
+      }
+    };
+
+    void loadPublicCatalog();
+  }, [authReady, user]);
+
+  // Load Firestore data when authReady && user is authenticated (once per UID per session)
   useEffect(() => {
     if (!authReady || !user) {
       hydratedUidRef.current = null;
-      setUserVideos(loadLocalFallbackReels());
-      setUserCreators([]);
       if (!imchatSession) {
         setMyProfile(null);
       }
@@ -2010,6 +2104,21 @@ export default function App() {
     });
   }, [allVideos, searchQuery, searchCategory]);
 
+  const filteredSearchCreators = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allCreators.filter((c) => {
+      const catMatch = searchCategory === 'All' || c.category === searchCategory;
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        c.displayName.toLowerCase().includes(q) ||
+        c.handle.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q) ||
+        c.bio.toLowerCase().includes(q)
+      );
+    });
+  }, [allCreators, searchQuery, searchCategory]);
+
   const activeComments = activeVideo ? commentsByVideo[activeVideo.id] || [] : [];
 
   return (
@@ -2583,7 +2692,7 @@ export default function App() {
                     onClick={() => handleJumpToVideo(vid.id)}
                     className="group relative aspect-[3/4.3] rounded-[20px] overflow-hidden bg-slate-200 dark:bg-[#14141B] border border-slate-200 dark:border-white/10 text-left"
                   >
-                    {vid.mediaType === 'video' ? (
+                    {vid.mediaType === 'video' && !parseExternalMediaUrl(vid.mediaUrl)?.isEmbed ? (
                       <video
                         src={vid.mediaUrl}
                         poster={vid.thumbnailUrl || undefined}
@@ -2593,8 +2702,9 @@ export default function App() {
                       />
                     ) : (
                       <MediaThumb
-                        src={vid.mediaUrl}
+                        src={vid.thumbnailUrl || vid.mediaUrl}
                         alt={vid.title}
+                        fallbackLabel={vid.title}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     )}
@@ -2609,6 +2719,77 @@ export default function App() {
                 ))}
               </div>
             )}
+
+            <div className="pt-6 mt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Creators on imchat
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-white/55 tabular-nums">
+                    {filteredSearchCreators.length} active profiles
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('trending')}
+                  className="text-xs font-semibold text-[#9B1FE8] dark:text-[#D946EF] hover:underline whitespace-nowrap shrink-0"
+                >
+                  View all
+                </button>
+              </div>
+
+              {filteredSearchCreators.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500 dark:text-white/50">
+                  No creators match "{searchQuery}".
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredSearchCreators.map((creator) => {
+                    const isFollowing = followedIds.has(creator.uid);
+                    return (
+                      <div
+                        key={creator.uid}
+                        className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#131218] border border-slate-200 dark:border-white/10"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openCreatorProfile(creator.uid)}
+                          className="flex items-center gap-3 min-w-0 text-left flex-1"
+                        >
+                          <MediaThumb
+                            src={creator.avatarUrl}
+                            alt={creator.displayName}
+                            className="w-11 h-11 rounded-full object-cover shrink-0 border border-slate-200 dark:border-white/15"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {creator.displayName}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-white/55 truncate tabular-nums">
+                              {creator.handle} <span aria-hidden="true">·</span>{' '}
+                              {formatCompactCount(creator.followersCount)}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFollow(creator.uid, creator.handle)}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                            isFollowing
+                              ? 'bg-slate-200 dark:bg-[#252531] text-slate-800 dark:text-white/90 hover:bg-slate-300 dark:hover:bg-[#313140]'
+                              : 'bg-[#9B1FE8] text-white hover:bg-[#AD38F5]'
+                          }`}
+                        >
+                          {isFollowing ? 'Following' : 'Follow'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

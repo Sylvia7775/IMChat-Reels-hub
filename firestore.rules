@@ -238,8 +238,8 @@ service cloud.firestore {
 
     // 1. Public Users Collection (users/{USER_UID}, zero PII)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (existing().isPublic == true || isOwner(userId) || isAdmin());
-      allow list: if isSignedIn() && (existing().isPublic == true || existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(userId) && (existing().isPublic == true || isOwner(userId) || isAdmin());
+      allow list: if existing().isPublic == true || (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
 
       allow create: if isValidId(userId)
         && isValidUserProfile(incoming(), userId)
@@ -367,8 +367,8 @@ service cloud.firestore {
 
     // 2. Reels Collection (reels/{REEL_ID})
     match /reels/{reelId} {
-      allow get: if isSignedIn() && isValidId(reelId) && (existing().visibility == 'public' || existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().visibility == 'public' || existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(reelId) && (existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if existing().visibility == 'public' || (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
 
       allow create: if isValidId(reelId)
         && isValidReel(incoming(), reelId)
@@ -415,21 +415,19 @@ service cloud.firestore {
 
       // 2a. Reel Comments subcollection (Master Gate checks parent /reels/{reelId})
       match /comments/{commentId} {
-        allow get: if isSignedIn()
-          && isValidId(reelId)
+        allow get: if isValidId(reelId)
           && isValidId(commentId)
           && exists(/databases/$(database)/documents/reels/$(reelId))
           && (
             get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
-            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid ||
+            (isSignedIn() && get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid) ||
             isAdmin()
           );
 
-        allow list: if isSignedIn()
-          && exists(/databases/$(database)/documents/reels/$(reelId))
+        allow list: if exists(/databases/$(database)/documents/reels/$(reelId))
           && (
             get(/databases/$(database)/documents/reels/$(reelId)).data.visibility == 'public' ||
-            get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid ||
+            (isSignedIn() && get(/databases/$(database)/documents/reels/$(reelId)).data.userId == request.auth.uid) ||
             isAdmin()
           );
 
